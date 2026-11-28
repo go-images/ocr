@@ -103,36 +103,33 @@ func passThrough(n int) *Recoder {
 
 func parseLSTMComponent(b []byte, bigEndian bool) (*Model, error) {
 	r := newReader(b, bigEndian)
-	p := &netParser{r: r}
-	net, err := p.parseNode(0)
+	m, err := readLSTMComponent(r)
+	// The one place a short read is looked at: it sticks in the reader, every
+	// read after it is a zero, and the checks in between may say anything about
+	// those zeros. What the file ran out of is the answer.
+	if r.err != nil {
+		return nil, r.err
+	}
+	return m, err
+}
+
+func readLSTMComponent(r *reader) (*Model, error) {
+	net, err := (&netParser{r: r}).parseNode(0)
 	if err != nil {
 		return nil, err
 	}
 	m := &Model{Net: net}
-	if m.NetworkSpec, err = r.str(); err != nil {
-		return nil, err
-	}
-	if m.TrainingFlags, err = r.i32(); err != nil {
-		return nil, err
-	}
-	if _, err = r.i32(); err != nil { // training_iteration
-		return nil, err
-	}
-	if m.SampleIteration, err = r.i32(); err != nil {
-		return nil, err
-	}
-	nc, err := r.i32()
-	if err != nil {
-		return nil, err
-	}
+	m.NetworkSpec, _ = r.str()
+	m.TrainingFlags, _ = r.i32()
+	_, _ = r.i32() // training_iteration
+	m.SampleIteration, _ = r.i32()
+	nc, _ := r.i32()
 	if nc < 0 || int(nc) >= net.No {
 		return nil, fmt.Errorf("%w: null char %d out of range for %d outputs", ErrBadNetwork, nc, net.No)
 	}
 	m.NullChar = int(nc)
 	for i := 0; i < 3; i++ { // adam_beta, learning_rate, momentum
-		if _, err := r.f32(); err != nil {
-			return nil, err
-		}
+		_, _ = r.f32()
 	}
 	if net.Type != NTSeries && net.Type != NTParallel {
 		// Recognisers are always a Series; a bare layer cannot be a model.

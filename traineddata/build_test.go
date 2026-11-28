@@ -96,7 +96,19 @@ func lstmNode(typ NetType, ni, no, na int32, rows, cols uint32, gates int, tail 
 
 func parseN(b []byte) (*Node, error) {
 	p := &netParser{r: newReader(b, false)}
-	return p.parseNode(0)
+	n, err := p.parseNode(0)
+	return settle(p.r, n, err)
+}
+
+// settle is the one place production looks at a short read (see
+// parseLSTMComponent): what the file ran out of overrides the checks that ran
+// on the zeros after it.
+func settle[T any](r *reader, v T, err error) (T, error) {
+	if r.err != nil {
+		var zero T
+		return zero, r.err
+	}
+	return v, err
 }
 
 // container serialises a .traineddata with the given components (n entries).

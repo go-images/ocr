@@ -117,30 +117,22 @@ type codeKey struct {
 // ParseRecoder reads the serialised encoder (a vector of RecodedCharID).
 func ParseRecoder(b []byte, bigEndian bool) (*Recoder, error) {
 	r := newReader(b, bigEndian)
-	n, err := r.vecCount(5) // each element holds at least int8 + uint32 (an empty code)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrBadRecoder, err)
-	}
+	// A short read (or a count that cannot fit) is a zero and sticks in the
+	// reader: the loop below then runs on zeros, and the one check after it
+	// reports what the file ran out of.
+	n, _ := r.vecCount(5) // each element holds at least int8 + uint32 (an empty code)
 	rc := &Recoder{Encoder: make([]Code, n)}
 	maxCode := int32(-1)
 	for i := range rc.Encoder {
 		c := &rc.Encoder[i]
-		if c.SelfNormalized, err = r.i8(); err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrBadRecoder, err)
-		}
-		l, err := r.u32()
-		if err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrBadRecoder, err)
-		}
+		c.SelfNormalized, _ = r.i8()
+		l, _ := r.u32()
 		if l > MaxCodeLen {
 			return nil, fmt.Errorf("%w: code length %d", ErrBadRecoder, l)
 		}
 		c.Len = int(l)
 		for k := 0; k < c.Len; k++ {
-			v, err := r.i32()
-			if err != nil {
-				return nil, fmt.Errorf("%w: %v", ErrBadRecoder, err)
-			}
+			v, _ := r.i32()
 			if v < 0 || v >= 0xFFFF {
 				return nil, fmt.Errorf("%w: code value %d", ErrBadRecoder, v)
 			}
@@ -149,6 +141,9 @@ func ParseRecoder(b []byte, bigEndian bool) (*Recoder, error) {
 				maxCode = v
 			}
 		}
+	}
+	if r.err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrBadRecoder, r.err)
 	}
 	rc.CodeRange = int(maxCode) + 1
 	rc.decoder = make(map[codeKey]int, n)

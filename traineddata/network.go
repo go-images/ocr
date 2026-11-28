@@ -166,20 +166,14 @@ func (p *netParser) fail(format string, a ...any) error {
 }
 
 func (p *netParser) readType() (NetType, error) {
-	d, err := p.r.i8()
-	if err != nil {
-		return NTNone, err
-	}
+	d, _ := p.r.i8() // a short read is 0 here, and is reported by the checkpoint in parseNetwork
 	if d != 0 {
 		if d < 0 || NetType(d) >= ntCount {
 			return NTNone, p.fail("layer type code %d", d)
 		}
 		return NetType(d), nil
 	}
-	name, err := p.r.str()
-	if err != nil {
-		return NTNone, err
-	}
+	name, _ := p.r.str()
 	for i := NetType(0); i < ntCount; i++ {
 		if typeNames[i] == name {
 			return i, nil
@@ -201,32 +195,17 @@ func (p *netParser) parseNode(depth int) (*Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	training, err := p.r.i8()
-	if err != nil {
-		return nil, err
-	}
-	if _, err = p.r.i8(); err != nil { // needs_to_backprop
-		return nil, err
-	}
+	// A short read is a zero here and sticks in the reader; parseNetwork looks
+	// at it once, after the whole parse, and it overrides whatever the zeros made
+	// the checks below say.
+	training, _ := p.r.i8()
+	_, _ = p.r.i8() // needs_to_backprop
 	n := &Node{Type: typ}
-	if n.Flags, err = p.r.i32(); err != nil {
-		return nil, err
-	}
-	ni, err := p.r.i32()
-	if err != nil {
-		return nil, err
-	}
-	no, err := p.r.i32()
-	if err != nil {
-		return nil, err
-	}
-	nw, err := p.r.i32()
-	if err != nil {
-		return nil, err
-	}
-	if n.Name, err = p.r.str(); err != nil {
-		return nil, err
-	}
+	n.Flags, _ = p.r.i32()
+	ni, _ := p.r.i32()
+	no, _ := p.r.i32()
+	nw, _ := p.r.i32()
+	n.Name, _ = p.r.str()
 	if ni < 0 || no < 0 || nw < 0 {
 		return nil, p.fail("negative parameters type=%v ni=%d no=%d weights=%d", typ, ni, no, nw)
 	}
@@ -238,19 +217,11 @@ func (p *netParser) parseNode(depth int) (*Node, error) {
 	case typ == NTInput:
 		s := &n.Shape
 		for _, f := range []*int32{&s.Batch, &s.Height, &s.Width, &s.Depth, &s.LossType} {
-			if *f, err = p.r.i32(); err != nil {
-				return nil, err
-			}
+			*f, _ = p.r.i32()
 		}
 	case typ == NTConvolve:
-		hx, err := p.r.i32()
-		if err != nil {
-			return nil, err
-		}
-		hy, err := p.r.i32()
-		if err != nil {
-			return nil, err
-		}
+		hx, _ := p.r.i32()
+		hy, _ := p.r.i32()
 		if hx < 0 || hy < 0 || n.Ni <= 0 {
 			return nil, p.fail("convolve half sizes %d,%d ni=%d", hx, hy, n.Ni)
 		}
@@ -261,14 +232,8 @@ func (p *netParser) parseNode(depth int) (*Node, error) {
 		}
 		n.No = int(no64) // the layer recomputes no from its geometry
 	case typ == NTMaxpool || typ == NTReconfig:
-		xs, err := p.r.i32()
-		if err != nil {
-			return nil, err
-		}
-		ys, err := p.r.i32()
-		if err != nil {
-			return nil, err
-		}
+		xs, _ := p.r.i32()
+		ys, _ := p.r.i32()
 		if xs <= 0 || ys <= 0 || n.Ni <= 0 {
 			return nil, p.fail("scale %d,%d ni=%d", xs, ys, n.Ni)
 		}
@@ -303,10 +268,7 @@ func (p *netParser) parseNode(depth int) (*Node, error) {
 }
 
 func (p *netParser) parsePlumbing(n *Node, depth int) error {
-	size, err := p.r.u32()
-	if err != nil {
-		return err
-	}
+	size, _ := p.r.u32()
 	if size > MaxPlumbingSize || size == 0 || (n.Type == NTSeries && size == 1) {
 		return p.fail("%v with %d children", n.Type, size)
 	}
@@ -339,13 +301,8 @@ func (p *netParser) parsePlumbing(n *Node, depth int) error {
 		n.Children = append(n.Children, c)
 	}
 	if n.Flags&NFLayerSpecificLR != 0 {
-		cnt, err := p.r.vecCount(4)
-		if err != nil {
-			return err
-		}
-		if _, err = p.r.take(cnt * 4); err != nil {
-			return err
-		}
+		cnt, _ := p.r.vecCount(4)
+		_, _ = p.r.take(cnt * 4)
 	}
 	// The header value of ni/no is what the parent validated against; keep it
 	// consistent with the children.
@@ -361,10 +318,7 @@ func (p *netParser) parsePlumbing(n *Node, depth int) error {
 }
 
 func (p *netParser) parseLSTM(n *Node, depth int) error {
-	na, err := p.r.i32()
-	if err != nil {
-		return err
-	}
+	na, _ := p.r.i32()
 	switch n.Type {
 	case NTLSTMSoftmax:
 		n.NF = n.No
@@ -378,9 +332,11 @@ func (p *netParser) parseLSTM(n *Node, depth int) error {
 		if w == 4 && !n.Is2D {
 			continue
 		}
-		if n.Gates[w], err = p.parseWeights(); err != nil {
+		g, err := p.parseWeights()
+		if err != nil {
 			return err
 		}
+		n.Gates[w] = g
 		if w == 0 {
 			n.NS = n.Gates[0].Rows
 			n.Is2D = int64(n.NA)-int64(n.NF) == int64(n.Ni)+2*int64(n.NS)
@@ -420,10 +376,7 @@ func (p *netParser) parseLSTM(n *Node, depth int) error {
 // parseWeights reads a WeightMatrix saved by a non-training recogniser.
 func (p *netParser) parseWeights() (*Weights, error) {
 	r := p.r
-	mode, err := r.u8()
-	if err != nil {
-		return nil, err
-	}
+	mode, _ := r.u8() // 0 after a short read: refused below, and the sticky error wins
 	const (
 		kInt8   = 1
 		kAdam   = 4
@@ -442,30 +395,19 @@ func (p *netParser) parseWeights() (*Weights, error) {
 		if rows < 1 || cols < 1 {
 			return nil, p.fail("int weight matrix %dx%d", rows, cols)
 		}
-		if _, err = r.u8(); err != nil { // empty_ element
-			return nil, err
-		}
-		raw, err := r.take(rows * cols)
-		if err != nil {
-			return nil, err
-		}
+		_, _ = r.u8() // empty_ element
+		raw, _ := r.take(rows * cols)
 		w.I8 = make([]int8, len(raw))
 		for i, b := range raw {
 			w.I8[i] = int8(b)
 		}
-		size, err := r.u32()
-		if err != nil {
-			return nil, err
-		}
+		size, _ := r.u32()
 		if size > 100_000_000 || int64(size)*8 > int64(r.remaining()) || int64(size) < int64(rows) {
 			return nil, fmt.Errorf("%w: %d scales for %d rows", ErrTooLarge, size, rows)
 		}
 		w.Scales = make([]float32, size)
 		for i := range w.Scales {
-			v, err := r.f64()
-			if err != nil {
-				return nil, err
-			}
+			v, _ := r.f64()
 			if math.IsNaN(v) || math.Abs(v) > math.MaxFloat32 {
 				return nil, p.fail("scale %g does not fit a float", v)
 			}
@@ -473,15 +415,10 @@ func (p *netParser) parseWeights() (*Weights, error) {
 		}
 		return w, nil
 	}
-	if _, err = r.take(8); err != nil { // empty_ element (double)
-		return nil, err
-	}
+	_, _ = r.take(8) // empty_ element (double)
 	w.F = make([]float32, rows*cols)
 	for i := range w.F {
-		v, err := r.f64()
-		if err != nil {
-			return nil, err
-		}
+		v, _ := r.f64()
 		if math.IsNaN(v) || math.Abs(v) > math.MaxFloat32 {
 			return nil, p.fail("weight %g does not fit a float", v)
 		}
@@ -493,14 +430,8 @@ func (p *netParser) parseWeights() (*Weights, error) {
 // matrixDims reads and validates the two uint32 dimensions of a
 // GENERIC_2D_ARRAY and checks the payload fits in the remaining bytes.
 func (p *netParser) matrixDims(intElem bool) (int, int, error) {
-	s1, err := p.r.u32()
-	if err != nil {
-		return 0, 0, err
-	}
-	s2, err := p.r.u32()
-	if err != nil {
-		return 0, 0, err
-	}
+	s1, _ := p.r.u32()
+	s2, _ := p.r.u32()
 	if s1 > MaxMatrixDim || s2 > MaxMatrixDim {
 		return 0, 0, fmt.Errorf("%w: matrix %dx%d", ErrTooLarge, s1, s2)
 	}

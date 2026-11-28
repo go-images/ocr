@@ -185,21 +185,24 @@ func TestComponentBounds(t *testing.T) {
 }
 
 func TestReaderBounds(t *testing.T) {
-	r := newReader([]byte{1, 2, 3}, false)
-	if _, err := r.take(-1); !errors.Is(err, ErrTruncated) {
+	if _, err := newReader([]byte{1, 2, 3}, false).take(-1); !errors.Is(err, ErrTruncated) {
 		t.Errorf("take(-1): %v", err)
 	}
-	if _, err := r.take(4); !errors.Is(err, ErrTruncated) {
+	if _, err := newReader([]byte{1, 2, 3}, false).take(4); !errors.Is(err, ErrTruncated) {
 		t.Errorf("take(4): %v", err)
 	}
+	r := newReader([]byte{1, 2, 3}, false)
 	if s, err := r.take(3); err != nil || len(s) != 3 {
 		t.Errorf("take(3): %v %v", s, err)
+	}
+	if s, err := r.take(0); err != nil || len(s) != 0 {
+		t.Errorf("take(0) at end: %v %v", s, err)
 	}
 	if _, err := r.take(1); !errors.Is(err, ErrTruncated) {
 		t.Errorf("take past end: %v", err)
 	}
-	if s, err := r.take(0); err != nil || len(s) != 0 {
-		t.Errorf("take(0) at end: %v %v", s, err)
+	if _, err := r.take(0); !errors.Is(err, ErrTruncated) {
+		t.Errorf("sticky error not kept: %v", err)
 	}
 	for _, f := range []struct {
 		name string

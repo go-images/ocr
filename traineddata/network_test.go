@@ -31,12 +31,15 @@ func TestReadType(t *testing.T) {
 	}
 	_, err := p((&bb{}).i8(0).str("Bogus").b).readType()
 	wantErr(t, "unknown name", err, ErrBadNetwork)
-	_, err = p(nil).readType()
-	wantErr(t, "no code", err, ErrTruncated)
-	_, err = p([]byte{0}).readType()
-	wantErr(t, "no name", err, ErrTruncated)
-	_, err = p((&bb{}).i8(0).u32(2).b).readType()
-	wantErr(t, "name past end", err, ErrTooLarge)
+	settled := func(b []byte) error {
+		q := p(b)
+		v, err := q.readType()
+		_, err = settle(q.r, v, err)
+		return err
+	}
+	wantErr(t, "no code", settled(nil), ErrTruncated)
+	wantErr(t, "no name", settled([]byte{0}), ErrTruncated)
+	wantErr(t, "name past end", settled((&bb{}).i8(0).u32(2).b), ErrTooLarge)
 }
 
 func TestNetTypeStrings(t *testing.T) {
@@ -248,7 +251,9 @@ func TestFullyConnected(t *testing.T) {
 
 func TestWeights(t *testing.T) {
 	parse := func(b []byte) (*Weights, error) {
-		return (&netParser{r: newReader(b, false)}).parseWeights()
+		p := &netParser{r: newReader(b, false)}
+		w, err := p.parseWeights()
+		return settle(p.r, w, err)
 	}
 	w, err := parse((&bb{}).floatW(2, 3).b)
 	if err != nil || w.Int || w.Rows != 2 || w.Cols != 3 || len(w.F) != 6 || w.F[5] != 0.5 {

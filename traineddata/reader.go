@@ -51,6 +51,10 @@ type reader struct {
 	b  []byte
 	of int
 	bo binary.ByteOrder
+	// err is the first failure of take. Once set every later read fails with it
+	// (and none advances), so a run of fixed-size reads needs its error checked
+	// once, after the last of them, not after each.
+	err error
 }
 
 func newReader(b []byte, bigEndian bool) *reader {
@@ -63,9 +67,20 @@ func newReader(b []byte, bigEndian bool) *reader {
 
 func (r *reader) remaining() int { return len(r.b) - r.of }
 
+// zeros backs the value a failed fixed-size read returns: zero, with the error.
+var zeros [8]byte
+
+// take returns the next n bytes. On failure it returns the error, which sticks,
+// and up to 8 zero bytes so the fixed-size readers below need no branch of
+// their own: they return a zero value and the error, and a caller may read a
+// run of fields and look at the error (or r.err) once, after the last.
 func (r *reader) take(n int) ([]byte, error) {
+	if r.err != nil {
+		return zeros[:max(0, min(n, len(zeros)))], r.err
+	}
 	if n < 0 || n > r.remaining() {
-		return nil, fmt.Errorf("%w: need %d bytes at offset %d, %d remain", ErrTruncated, n, r.of, r.remaining())
+		r.err = fmt.Errorf("%w: need %d bytes at offset %d, %d remain", ErrTruncated, n, r.of, r.remaining())
+		return zeros[:max(0, min(n, len(zeros)))], r.err
 	}
 	s := r.b[r.of : r.of+n]
 	r.of += n
@@ -74,10 +89,7 @@ func (r *reader) take(n int) ([]byte, error) {
 
 func (r *reader) u8() (uint8, error) {
 	s, err := r.take(1)
-	if err != nil {
-		return 0, err
-	}
-	return s[0], nil
+	return s[0], err
 }
 
 func (r *reader) i8() (int8, error) {
@@ -87,10 +99,7 @@ func (r *reader) i8() (int8, error) {
 
 func (r *reader) u32() (uint32, error) {
 	s, err := r.take(4)
-	if err != nil {
-		return 0, err
-	}
-	return r.bo.Uint32(s), nil
+	return r.bo.Uint32(s), err
 }
 
 func (r *reader) i32() (int32, error) {
@@ -100,10 +109,7 @@ func (r *reader) i32() (int32, error) {
 
 func (r *reader) i64() (int64, error) {
 	s, err := r.take(8)
-	if err != nil {
-		return 0, err
-	}
-	return int64(r.bo.Uint64(s)), nil
+	return int64(r.bo.Uint64(s)), err
 }
 
 func (r *reader) f32() (float32, error) {
@@ -113,37 +119,30 @@ func (r *reader) f32() (float32, error) {
 
 func (r *reader) f64() (float64, error) {
 	s, err := r.take(8)
-	if err != nil {
-		return 0, err
-	}
-	return math.Float64frombits(r.bo.Uint64(s)), nil
+	return math.Float64frombits(r.bo.Uint64(s)), err
 }
 
-// str reads a uint32 length followed by that many bytes.
+// str reads a uint32 length followed by that many bytes. A failed length read
+// is 0 here: the empty string, with the sticky error left in r.err.
 func (r *reader) str() (string, error) {
-	n, err := r.u32()
-	if err != nil {
-		return "", err
-	}
+	n, _ := r.u32()
 	if n > MaxStringLen || int64(n) > int64(r.remaining()) {
-		return "", fmt.Errorf("%w: string of %d bytes with %d remaining", ErrTooLarge, n, r.remaining())
+		// n is 0 when the length read failed, so r.err is unset here.
+		r.err = fmt.Errorf("%w: string of %d bytes with %d remaining", ErrTooLarge, n, r.remaining())
+		return "", r.err
 	}
-	s, err := r.take(int(n))
-	if err != nil {
-		return "", err
-	}
-	return string(s), nil
+	s, _ := r.take(int(n)) // n was checked against what remains
+	return string(s), r.err
 }
 
 // vecCount reads a uint32 element count, refusing counts above
-// MaxVectorElements or that cannot fit in the remaining bytes.
+// MaxVectorElements or that cannot fit in the remaining bytes. A failed read
+// is a count of 0 with the sticky error in r.err.
 func (r *reader) vecCount(elemSize int) (int, error) {
-	n, err := r.u32()
-	if err != nil {
-		return 0, err
-	}
+	n, _ := r.u32()
 	if n > MaxVectorElements || int64(n)*int64(elemSize) > int64(r.remaining()) {
-		return 0, fmt.Errorf("%w: vector of %d elements with %d bytes remaining", ErrTooLarge, n, r.remaining())
+		r.err = fmt.Errorf("%w: vector of %d elements with %d bytes remaining", ErrTooLarge, n, r.remaining())
+		return 0, r.err
 	}
-	return int(n), nil
+	return int(n), r.err
 }

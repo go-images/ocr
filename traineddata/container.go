@@ -78,9 +78,6 @@ func ParseContainer(data []byte) (*File, error) {
 		if off[i] < 0 {
 			continue
 		}
-		if off[i] > size {
-			return nil, fmt.Errorf("%w: component %d at %d, file is %d bytes", ErrBadOffset, i, off[i], size)
-		}
 		end := size
 		for j := i + 1; j < int(n); j++ {
 			if off[j] >= 0 {
@@ -88,8 +85,11 @@ func ParseContainer(data []byte) (*File, error) {
 				break
 			}
 		}
+		// An offset past the end of the file is caught here too: either the
+		// component ends (at the file size) before it starts, or the next
+		// offset, at least as large, is itself past the end.
 		if end < off[i] || end > size {
-			return nil, fmt.Errorf("%w: component %d ends at %d before it starts at %d", ErrBadOffset, i, end, off[i])
+			return nil, fmt.Errorf("%w: component %d spans %d..%d in a file of %d bytes", ErrBadOffset, i, off[i], end, size)
 		}
 		f.comps[i] = data[off[i]:end]
 		f.present[i] = true
