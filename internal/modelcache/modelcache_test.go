@@ -81,7 +81,10 @@ func TestVerify(t *testing.T) {
 	if ok, err := verify(filepath.Join(dir, "missing"), "", limit); ok || err == nil {
 		t.Errorf("missing file: %v, %v", ok, err)
 	}
-	if ok, err := verify(dir, "", limit); ok || err == nil {
+	if ok, err := verify(filepath.Join(dir, "missing"), sumOf(nil), limit); ok || err == nil {
+		t.Errorf("missing file with the digest of nothing: %v, %v", ok, err)
+	}
+	if ok, err := verify(dir, sumOf(nil), limit); ok || err == nil {
 		t.Errorf("a directory: %v, %v", ok, err)
 	}
 }

@@ -62,23 +62,27 @@ func pathIn(dir, url, sum string, limit int64) (string, error) {
 }
 
 func verify(p, sum string, limit int64) (bool, error) {
-	f, err := os.Open(p)
-	if err != nil {
-		return false, err
-	}
+	// A file that did not open is a nil *os.File, whose Read fails with
+	// os.ErrInvalid: both errors are joined, and either one refuses the file.
+	f, openErr := os.Open(p)
 	defer f.Close()
 	h := sha256.New()
-	n, err := io.Copy(h, io.LimitReader(f, limit+1))
-	if err != nil {
-		return false, err
+	n, readErr := io.Copy(h, io.LimitReader(f, limit+1))
+	err := errors.Join(openErr, readErr)
+	return err == nil && n <= limit && hex.EncodeToString(h.Sum(nil)) == sum, err
+}
+
+// errIf is an error built from format when cond holds, else nil.
+func errIf(cond bool, format string, a ...any) error {
+	if cond {
+		return fmt.Errorf(format, a...)
 	}
-	return n <= limit && hex.EncodeToString(h.Sum(nil)) == sum, nil
+	return nil
 }
 
 func download(p, url, sum string, limit int64) error {
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		return err
-	}
+	// A directory that cannot be made is reported by CreateTemp below.
+	_ = os.MkdirAll(filepath.Dir(p), 0o755)
 	cl := &http.Client{Timeout: 2 * time.Minute}
 	resp, err := cl.Get(url)
 	if err != nil {
@@ -94,18 +98,12 @@ func download(p, url, sum string, limit int64) error {
 	}
 	defer os.Remove(tmp.Name())
 	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(resp.Body, limit+1))
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
+	n, copyErr := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(resp.Body, limit+1))
+	got := hex.EncodeToString(h.Sum(nil))
+	if err := errors.Join(copyErr, tmp.Close(),
+		errIf(n > limit, "download exceeds the size limit"),
+		errIf(got != sum, "digest mismatch: got %s", got)); err != nil {
 		return err
-	}
-	if n > limit {
-		return errors.New("download exceeds the size limit")
-	}
-	if got := hex.EncodeToString(h.Sum(nil)); got != sum {
-		return fmt.Errorf("digest mismatch: got %s", got)
 	}
 	return os.Rename(tmp.Name(), p)
 }
