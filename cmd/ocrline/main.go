@@ -65,9 +65,17 @@ func RootCmd() *cobra.Command {
 	return cmd
 }
 
+// The three steps that need a model, as variables so that a test can make
+// each one fail on its own.
+var (
+	cachedModel   = modelcache.Path
+	parseModel    = traineddata.Parse
+	newRecognizer = lstm.New
+)
+
 func recognise(model, imgPath string) (string, error) {
 	if model == "" {
-		p, err := modelcache.Path()
+		p, err := cachedModel()
 		if err != nil {
 			return "", err
 		}
@@ -77,11 +85,11 @@ func recognise(model, imgPath string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	m, err := traineddata.Parse(data)
+	m, err := parseModel(data)
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", model, err)
 	}
-	r, err := lstm.New(m)
+	r, err := newRecognizer(m)
 	if err != nil {
 		return "", err
 	}
@@ -89,10 +97,9 @@ func recognise(model, imgPath string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
-	if err != nil {
-		return "", fmt.Errorf("%s: %w", imgPath, err)
-	}
+	// A header that does not decode leaves cfg empty, passes the size check, and
+	// fails image.Decode below with the same error: it needs no check of its own.
+	cfg, _, _ := image.DecodeConfig(bytes.NewReader(raw))
 	if int64(cfg.Width)*int64(cfg.Height) > maxImagePixels {
 		return "", fmt.Errorf("%s: %dx%d pixels exceed the limit of %d", imgPath, cfg.Width, cfg.Height, maxImagePixels)
 	}

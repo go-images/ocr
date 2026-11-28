@@ -5,7 +5,9 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"hash/crc32"
+	"image"
 	"io"
 	"os"
 	"path/filepath"
@@ -13,6 +15,8 @@ import (
 	"testing"
 
 	"github.com/go-images/ocr/internal/modelcache"
+	"github.com/go-images/ocr/lstm"
+	"github.com/go-images/ocr/traineddata"
 )
 
 func run(args ...string) (string, error) {
@@ -79,7 +83,7 @@ func TestReadLimited(t *testing.T) {
 			t.Errorf("the refusal does not say so: %v", err)
 		}
 	}
-	if _, err := readLimited(filepath.Join(dir, "missing"), 10); err == nil {
+	if _, err := readLimited(filepath.Join(dir, "missing"), 10); !errors.Is(err, os.ErrNotExist) {
 		t.Error("a missing file was read")
 	}
 	if _, err := readLimited(dir, 10); err == nil {
@@ -121,6 +125,54 @@ func TestImageRefusals(t *testing.T) {
 	}
 	if _, err = run(filepath.Join(dir, "missing.png")); err == nil {
 		t.Error("a missing image was read")
+	}
+}
+
+func TestEachStepFailsOnItsOwn(t *testing.T) {
+	oldC, oldP, oldN := cachedModel, parseModel, newRecognizer
+	t.Cleanup(func() { cachedModel, parseModel, newRecognizer = oldC, oldP, oldN })
+	errC, errP, errN := errors.New("cache"), errors.New("parse"), errors.New("new")
+	dir := t.TempDir()
+	model := filepath.Join(dir, "m.traineddata")
+	if err := os.WriteFile(model, []byte("m"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(dir, "missing")
+	cachedModel = func() (string, error) { return "", errC }
+	parseModel = func([]byte) (*traineddata.Model, error) { return nil, errP }
+	newRecognizer = func(*traineddata.Model) (*lstm.Recognizer, error) { return nil, errN }
+
+	// No --model: the cache is asked, and its refusal is the answer.
+	if _, err := recognise("", missing); !errors.Is(err, errC) {
+		t.Errorf("cache: %v", err)
+	}
+	// The cache's path is the model that is read, and the parser refuses it.
+	cachedModel = func() (string, error) { return model, nil }
+	_, err := recognise("", missing)
+	if !errors.Is(err, errP) || !strings.Contains(err.Error(), model) {
+		t.Errorf("cached model, parse: %v", err)
+	}
+	// A model that is not there is the file's error, before any parsing.
+	if _, err := recognise(missing, missing); !errors.Is(err, os.ErrNotExist) || errors.Is(err, errP) {
+		t.Errorf("missing model: %v", err)
+	}
+	// A parsed model that the runner refuses is that refusal.
+	parseModel = func([]byte) (*traineddata.Model, error) { return &traineddata.Model{}, nil }
+	if _, err := recognise(model, missing); !errors.Is(err, errN) {
+		t.Errorf("runner: %v", err)
+	}
+	// With a runner, a missing image is the file's error, and a junk one the
+	// decoder's, named by its path.
+	newRecognizer = func(*traineddata.Model) (*lstm.Recognizer, error) { return nil, nil }
+	if _, err := recognise(model, missing); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("missing image: %v", err)
+	}
+	junk := filepath.Join(dir, "junk.png")
+	if err := os.WriteFile(junk, []byte("junk"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := recognise(model, junk); !errors.Is(err, image.ErrFormat) || !strings.Contains(err.Error(), junk) {
+		t.Errorf("junk image: %v", err)
 	}
 }
 
