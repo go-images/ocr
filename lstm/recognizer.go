@@ -89,10 +89,10 @@ func (r *Recognizer) Forward(img *image.Gray) (*Output, error) {
 	if h != r.InputHeight() {
 		return nil, fmt.Errorf("%w: height %d, the network wants %d", ErrImage, h, r.InputHeight())
 	}
-	in, err := newTensor(h, w, 1, false)
-	if err != nil {
+	if err := checkShape(h, w, 1); err != nil {
 		return nil, err
 	}
+	in := alloc(h, w, 1, false)
 	black, contrast := computeBlackWhite(img)
 	for y := 0; y < h; y++ {
 		row := img.Pix[y*img.Stride : y*img.Stride+w]
@@ -153,9 +153,8 @@ func (h *histogram) add(v int) { h.buckets[v]++; h.total++ }
 
 // ile is STATS::ile for rangemin 0, rangemax 256 (statistc.cpp).
 func (h *histogram) ile(frac float32) float32 {
-	if h.total == 0 {
-		return 0
-	}
+	// An empty histogram needs no case of its own: target clamps to 0, the loop
+	// does not run and index stays 0.
 	target := frac * float32(h.total)
 	if target < 1 {
 		target = 1

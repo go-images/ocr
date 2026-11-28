@@ -42,21 +42,36 @@ type tensor struct {
 	i       []int8
 }
 
-func newTensor(h, w, d int, isInt bool) (*tensor, error) {
+// checkShape refuses a negative dimension (ErrShape) or more than
+// MaxTensorElems elements (ErrTooLarge), before anything is allocated.
+func checkShape(h, w, d int) error {
 	if h < 0 || w < 0 || d < 0 {
-		return nil, fmt.Errorf("%w: %dx%dx%d", ErrShape, h, w, d)
+		return fmt.Errorf("%w: %dx%dx%d", ErrShape, h, w, d)
 	}
-	n := int64(h) * int64(w) * int64(d)
-	if n > MaxTensorElems {
-		return nil, fmt.Errorf("%w: %dx%dx%d", ErrTooLarge, h, w, d)
+	if int64(h)*int64(w)*int64(d) > MaxTensorElems {
+		return fmt.Errorf("%w: %dx%dx%d", ErrTooLarge, h, w, d)
 	}
+	return nil
+}
+
+func newTensor(h, w, d int, isInt bool) (*tensor, error) {
+	if err := checkShape(h, w, d); err != nil {
+		return nil, err
+	}
+	return alloc(h, w, d, isInt), nil
+}
+
+// alloc makes a zero tensor of a shape already known to be valid and within
+// MaxTensorElems: one no larger than a tensor that was itself accepted (a
+// pool or a reconfiguration of it), or one whose size the caller checked.
+func alloc(h, w, d int, isInt bool) *tensor {
 	t := &tensor{h: h, w: w, d: d, isInt: isInt}
 	if isInt {
-		t.i = make([]int8, n)
+		t.i = make([]int8, h*w*d)
 	} else {
-		t.f = make([]float32, n)
+		t.f = make([]float32, h*w*d)
 	}
-	return t, nil
+	return t
 }
 
 func (t *tensor) steps() int { return t.h * t.w }

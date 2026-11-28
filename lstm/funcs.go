@@ -55,32 +55,11 @@ func logistic(x float32) float32 {
 	return l0 + (l1-l0)*(x-float32(i))
 }
 
-func relu(x float32) float32 {
-	if x <= 0 {
-		return 0
-	}
-	return x
-}
+func relu(x float32) float32 { return max(x, 0) }
 
-func clipF(x float32) float32 {
-	if x <= 0 {
-		return 0
-	}
-	if x >= 1 {
-		return 1
-	}
-	return x
-}
+func clipF(x float32) float32 { return max(0, min(x, 1)) }
 
-func clipG(x float32) float32 {
-	if x <= -1 {
-		return -1
-	}
-	if x >= 1 {
-		return 1
-	}
-	return x
-}
+func clipG(x float32) float32 { return max(-1, min(x, 1)) }
 
 // softmaxInPlace is SoftmaxInPlace (functions.h:213).
 func softmaxInPlace(v []float32) {
@@ -115,17 +94,11 @@ func softmaxInPlace(v []float32) {
 
 // intCastRounded is IntCastRounded (helpers.h:193): round half away from 0.
 func intCastRounded(x float32) int {
-	if x >= 0 {
-		return int(x + 0.5)
-	}
-	return -int(-x + 0.5)
+	return int(x + float32(math.Copysign(0.5, float64(x)))) // int truncates toward 0
 }
 
 func intCastRoundedD(x float64) int {
-	if x >= 0 {
-		return int(x + 0.5)
-	}
-	return -int(-x + 0.5)
+	return int(x + math.Copysign(0.5, x))
 }
 
 // floatToInt8 is FloatToInt8VectorGeneric (simddetect.cpp:229).

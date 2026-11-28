@@ -37,6 +37,9 @@ func build(n *traineddata.Node) (layer, error) {
 		}
 		return s, nil
 	case traineddata.NTParallel, traineddata.NTParRLLSTM, traineddata.NTParUDLSTM:
+		if len(n.Children) == 0 {
+			return nil, fmt.Errorf("%w: %v with no children", ErrUnsupported, n.Type)
+		}
 		p := parallelL{}
 		for _, c := range n.Children {
 			l, err := build(c)
@@ -47,6 +50,9 @@ func build(n *traineddata.Node) (layer, error) {
 		}
 		return p, nil
 	case traineddata.NTXReversed, traineddata.NTYReversed, traineddata.NTXYTranspose:
+		if len(n.Children) != 1 {
+			return nil, fmt.Errorf("%w: %v with %d children", ErrUnsupported, n.Type, len(n.Children))
+		}
 		l, err := build(n.Children[0])
 		if err != nil {
 			return nil, err
@@ -54,9 +60,13 @@ func build(n *traineddata.Node) (layer, error) {
 		return &reversedL{kind: n.Type, child: l}, nil
 	case traineddata.NTConvolve:
 		return &convolveL{hx: n.HalfX, hy: n.HalfY, ni: n.Ni}, nil
-	case traineddata.NTMaxpool:
-		return &maxpoolL{xs: n.XScale, ys: n.YScale, ni: n.Ni}, nil
-	case traineddata.NTReconfig:
+	case traineddata.NTMaxpool, traineddata.NTReconfig:
+		if n.XScale < 1 || n.YScale < 1 {
+			return nil, fmt.Errorf("%w: %v scale %dx%d", ErrUnsupported, n.Type, n.XScale, n.YScale)
+		}
+		if n.Type == traineddata.NTMaxpool {
+			return &maxpoolL{xs: n.XScale, ys: n.YScale, ni: n.Ni}, nil
+		}
 		return &reconfigL{xs: n.XScale, ys: n.YScale, ni: n.Ni}, nil
 	case traineddata.NTLSTM, traineddata.NTLSTMSummary:
 		if n.Is2D {
@@ -191,10 +201,7 @@ func (m *maxpoolL) forward(in *tensor, _ *tRand) (*tensor, error) {
 		return nil, fmt.Errorf("%w: maxpool input depth %d, want %d", ErrShape, in.d, m.ni)
 	}
 	oh, ow := in.h/m.ys, in.w/m.xs
-	out, err := newTensor(oh, ow, m.ni, in.isInt)
-	if err != nil {
-		return nil, err
-	}
+	out := alloc(oh, ow, m.ni, in.isInt) // no larger than in: xs, ys >= 1
 	for oy := 0; oy < oh; oy++ {
 		for ox := 0; ox < ow; ox++ {
 			o := oy*ow + ox
@@ -231,10 +238,7 @@ func (r *reconfigL) forward(in *tensor, _ *tRand) (*tensor, error) {
 		return nil, fmt.Errorf("%w: reconfig input depth %d, want %d", ErrShape, in.d, r.ni)
 	}
 	oh, ow := in.h/r.ys, in.w/r.xs
-	out, err := newTensor(oh, ow, r.ni*r.xs*r.ys, in.isInt)
-	if err != nil {
-		return nil, err
-	}
+	out := alloc(oh, ow, r.ni*r.xs*r.ys, in.isInt) // the same elements as in, or fewer: xs, ys >= 1
 	for oy := 0; oy < oh; oy++ {
 		for ox := 0; ox < ow; ox++ {
 			for dx := 0; dx < r.xs; dx++ {
