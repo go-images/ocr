@@ -46,41 +46,47 @@ func Path() (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return pathIn(dir, URL, SHA256, MaxBytes)
+}
+
+// pathIn is Path with the pinned URL, digest and size limit as parameters.
+func pathIn(dir, url, sum string, limit int64) (string, error) {
 	p := filepath.Join(dir, "eng-tessdata_fast-4.1.0.traineddata")
-	if ok, _ := verify(p); ok {
+	if ok, _ := verify(p, sum, limit); ok {
 		return p, nil
 	}
-	if err := download(p); err != nil {
+	if err := download(p, url, sum, limit); err != nil {
 		return "", fmt.Errorf("%w: %v", ErrOffline, err)
 	}
 	return p, nil
 }
 
-func verify(p string) (bool, error) {
+func verify(p, sum string, limit int64) (bool, error) {
 	f, err := os.Open(p)
 	if err != nil {
 		return false, err
 	}
 	defer f.Close()
 	h := sha256.New()
-	if _, err := io.Copy(h, io.LimitReader(f, MaxBytes+1)); err != nil {
+	n, err := io.Copy(h, io.LimitReader(f, limit+1))
+	if err != nil {
 		return false, err
 	}
-	return hex.EncodeToString(h.Sum(nil)) == SHA256, nil
+	return n <= limit && hex.EncodeToString(h.Sum(nil)) == sum, nil
 }
 
-func download(p string) error {
+func download(p, url, sum string, limit int64) error {
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return err
 	}
 	cl := &http.Client{Timeout: 2 * time.Minute}
-	resp, err := cl.Get(URL)
+	resp, err := cl.Get(url)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("GET %s: %s", URL, resp.Status)
+		return fmt.Errorf("GET %s: %s", url, resp.Status)
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(p), "dl-*")
 	if err != nil {
@@ -88,17 +94,17 @@ func download(p string) error {
 	}
 	defer os.Remove(tmp.Name())
 	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(resp.Body, MaxBytes+1))
+	n, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(resp.Body, limit+1))
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
 		return err
 	}
-	if n > MaxBytes {
+	if n > limit {
 		return errors.New("download exceeds the size limit")
 	}
-	if got := hex.EncodeToString(h.Sum(nil)); got != SHA256 {
+	if got := hex.EncodeToString(h.Sum(nil)); got != sum {
 		return fmt.Errorf("digest mismatch: got %s", got)
 	}
 	return os.Rename(tmp.Name(), p)

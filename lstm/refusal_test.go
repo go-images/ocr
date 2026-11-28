@@ -100,6 +100,10 @@ func TestNewTensor(t *testing.T) {
 
 func TestTensorConversions(t *testing.T) {
 	f := &tensor{h: 1, w: 2, d: 1, f: []float32{0.5, -1}}
+	guard(t, "conversions", func() { checkConversions(t, f) })
+}
+
+func checkConversions(t *testing.T, f *tensor) {
 	if f.toFloat() != f {
 		t.Error("toFloat of a float tensor copied it")
 	}
@@ -189,7 +193,7 @@ func TestNewRefusals(t *testing.T) {
 		wantIs(t, "nil model", err, ErrUnsupported)
 		_, err = New(&traineddata.Model{})
 		wantIs(t, "nil net", err, ErrUnsupported)
-		_, err = New(modelOf(seriesOf(&traineddata.Node{Type: traineddata.NTConvolve, Ni: 1})))
+		_, err = New(modelOf(seriesOf(&traineddata.Node{Type: traineddata.NTConvolve, Ni: 1, Shape: traineddata.StaticShape{Batch: 1, Height: 8, Depth: 1}})))
 		wantIs(t, "no input layer", err, ErrUnsupported)
 		d := inNode(8)
 		d.Shape.Depth = 2
@@ -454,9 +458,11 @@ func TestScaleToHeight(t *testing.T) {
 	}
 	for _, r := range []image.Rectangle{image.Rect(0, 0, 0, 5), image.Rect(0, 0, 5, 0), image.Rect(0, 0, 0, 0)} {
 		e := image.NewGray(r)
-		if ScaleToHeight(e, 8) != e {
-			t.Errorf("empty image %v was scaled", r)
-		}
+		guard(t, "empty scale", func() {
+			if ScaleToHeight(e, 8) != e {
+				t.Errorf("empty image %v was scaled", r)
+			}
+		})
 	}
 	for _, h := range []int{2, 8} {
 		o := ScaleToHeight(g, h)
@@ -535,8 +541,10 @@ func TestFuncs(t *testing.T) {
 		}
 	})
 
-	softmaxInPlace(nil) // no elements, no panic
-	softmaxInPlace([]float32{})
+	guard(t, "softmax empty", func() {
+		softmaxInPlace(nil) // no elements, no panic
+		softmaxInPlace([]float32{})
+	})
 	v := []float32{1, 1}
 	softmaxInPlace(v)
 	if v[0] != 0.5 || v[1] != 0.5 {
