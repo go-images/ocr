@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/go-ocr/ocr/internal/modelcache"
+	"github.com/go-images/ocr/internal/modelcache"
 )
 
 func run(args ...string) (string, error) {

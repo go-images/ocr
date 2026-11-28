@@ -17,7 +17,7 @@ import (
 	"image/color"
 	"strings"
 
-	"github.com/go-ocr/ocr/traineddata"
+	"github.com/go-images/ocr/traineddata"
 )
 
 // Limits on the input image.

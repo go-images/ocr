@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/go-ocr/ocr/internal/modelcache"
-	"github.com/go-ocr/ocr/traineddata"
+	"github.com/go-images/ocr/internal/modelcache"
+	"github.com/go-images/ocr/traineddata"
 )
 
 func loadRecognizer(t *testing.T) *Recognizer {

@@ -1,4 +1,4 @@
-module github.com/go-ocr/ocr
+module github.com/go-images/ocr
 
 go 1.27.4
 

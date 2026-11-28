@@ -1,4 +1,4 @@
-go-ocr/ocr
+go-images/ocr
 Copyright 2026 The go-ocr authors. BSD-3-Clause (see LICENSE).
 
 The following files are ported from Tesseract OCR

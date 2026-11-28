@@ -9,7 +9,7 @@ import (
 	"math/rand"
 	"testing"
 
-	"github.com/go-ocr/ocr/traineddata"
+	"github.com/go-images/ocr/traineddata"
 )
 
 // qweights builds a random float matrix and its int8 quantisation.

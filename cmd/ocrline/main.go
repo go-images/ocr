@@ -23,9 +23,9 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/go-ocr/ocr/internal/modelcache"
-	"github.com/go-ocr/ocr/lstm"
-	"github.com/go-ocr/ocr/traineddata"
+	"github.com/go-images/ocr/internal/modelcache"
+	"github.com/go-images/ocr/lstm"
+	"github.com/go-images/ocr/traineddata"
 )
 
 // maxImageBytes bounds the file read from disk.

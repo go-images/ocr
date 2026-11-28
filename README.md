@@ -1,4 +1,4 @@
-# go-ocr/ocr
+# go-images/ocr
 
 Pure-Go (CGO=0) reader for Tesseract LSTM models. Phase 1: parse a
 `.traineddata` file (int8 "fast" or float "best") and recognise one line of

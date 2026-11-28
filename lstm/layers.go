@@ -14,7 +14,7 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/go-ocr/ocr/traineddata"
+	"github.com/go-images/ocr/traineddata"
 )
 
 // layer is one executable network node. forward must not retain in.

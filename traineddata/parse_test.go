@@ -7,7 +7,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/go-ocr/ocr/internal/modelcache"
+	"github.com/go-images/ocr/internal/modelcache"
 )
 
 func loadEng(t *testing.T) []byte {
