@@ -4,6 +4,7 @@ package lstm
 
 import (
 	"errors"
+	"image"
 	"image/png"
 	"math"
 	"math/rand"
@@ -204,6 +205,68 @@ func TestBeamTables(t *testing.T) {
 	}
 	if g := at(tb.next, 2); g != nil {
 		t.Errorf("next[2] = %v", g)
+	}
+}
+
+func TestBeamTablesDeduplicate(t *testing.T) {
+	// two ids with one code: the final table lists it once.
+	rc := &traineddata.Recoder{Encoder: []traineddata.Code{
+		{Len: 2, V: [traineddata.MaxCodeLen]int32{2, 3}},
+		{Len: 2, V: [traineddata.MaxCodeLen]int32{2, 3}},
+		{Len: 2, V: [traineddata.MaxCodeLen]int32{2, 4}},
+	}}
+	tb := newBeamTables(rc)
+	k := codeKey{n: 1}
+	k.v[0] = 2
+	if g := tb.final[k]; len(g) != 2 {
+		t.Errorf("final[2] = %v, want 3 and 4 once each", g)
+	}
+	if g := tb.next[codeKey{}]; len(g) != 1 {
+		t.Errorf("next[] = %v", g)
+	}
+}
+
+func TestPushHeapMergesSameHypothesis(t *testing.T) {
+	b := &beamSearch{nullChar: 0, rc: &traineddata.Recoder{CodeRange: 8}}
+	h := &newBeamStep().beams[beamIndex(ncAnything, 0)]
+	b.pushHeapIfBetter(5, 3, 3, false, -2, nil, h)
+	b.pushHeapIfBetter(5, 3, 3, false, -1, nil, h) // the same hypothesis, better
+	if h.size() != 1 || h.a[0].score != -1 {
+		t.Fatalf("better duplicate: size %d", h.size())
+	}
+	b.pushHeapIfBetter(5, 3, 3, false, -4, nil, h) // the same, worse: dropped
+	if h.size() != 1 || h.a[0].score != -1 {
+		t.Fatalf("worse duplicate: size %d score %v", h.size(), h.a[0].score)
+	}
+	b.pushHeapIfBetter(5, 4, 4, false, -3, nil, h) // another code
+	if h.size() != 2 {
+		t.Fatalf("other code: size %d", h.size())
+	}
+}
+
+func TestContinueContextShortChain(t *testing.T) {
+	rc := &traineddata.Recoder{CodeRange: 8}
+	b := &beamSearch{nullChar: 0, rc: rc, tables: newBeamTables(rc)}
+	b.flags = make([]uint8, 8)
+	step := newBeamStep()
+	defer func() {
+		if r := recover(); r != nil {
+			t.Errorf("a chain shorter than the context length panicked: %v", r)
+		}
+	}()
+	// a length-1 context whose history holds only a repeat
+	b.continueContext(&node{code: 1, dup: true}, beamIndex(ncAnything, 1), make([]float32, 8), tnTop2, step)
+	for i := range step.beams {
+		if step.beams[i].size() != 0 {
+			t.Errorf("beam %d holds %d nodes", i, step.beams[i].size())
+		}
+	}
+}
+
+func TestRecognizeBeamRefusesBadImage(t *testing.T) {
+	r := loadRecognizer(t)
+	if _, err := r.RecognizeBeam(image.NewGray(image.Rect(0, 0, 0, 0))); err == nil {
+		t.Error("an empty image was read")
 	}
 }
 
