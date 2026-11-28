@@ -16,6 +16,9 @@ import (
 	"math"
 )
 
+// MaxConvolveHalf bounds the half sizes of a Convolve layer (real models use 1).
+const MaxConvolveHalf = 255
+
 // NetType is a layer type (NetworkType in network.h).
 type NetType int
 
@@ -219,11 +222,22 @@ func (p *netParser) parseNode(depth int) (*Node, error) {
 		for _, f := range []*int32{&s.Batch, &s.Height, &s.Width, &s.Depth, &s.LossType} {
 			*f, _ = p.r.i32()
 		}
+		// An Input's outputs are its depth: a header that says otherwise (a
+		// trailing Input hiding the true output size of the layers before it)
+		// is what Net.No would then trust.
+		if int64(s.Depth) != int64(n.No) {
+			return nil, p.fail("input no=%d but depth %d", n.No, s.Depth)
+		}
 	case typ == NTConvolve:
 		hx, _ := p.r.i32()
 		hy, _ := p.r.i32()
 		if hx < 0 || hy < 0 || n.Ni <= 0 {
 			return nil, p.fail("convolve half sizes %d,%d ni=%d", hx, hy, n.Ni)
+		}
+		// The half sizes are bounded before they are multiplied: with them under
+		// 256 the product is under 2^31 * 511 * 511 and cannot wrap an int64.
+		if hx > MaxConvolveHalf || hy > MaxConvolveHalf {
+			return nil, fmt.Errorf("%w: convolve half sizes %d,%d exceed %d", ErrOverflow, hx, hy, MaxConvolveHalf)
 		}
 		n.HalfX, n.HalfY = int(hx), int(hy)
 		no64 := int64(n.Ni) * (2*int64(hx) + 1) * (2*int64(hy) + 1)
@@ -317,15 +331,25 @@ func (p *netParser) parsePlumbing(n *Node, depth int) error {
 	return nil
 }
 
+// encodedBits is the smallest nf with 1<<nf >= no, the width of the binary
+// code of an encoded softmax. no comes from an int32 header, so 31 bits always
+// suffice; it works in int64 and stops at 31, so it ends on a 32-bit int too,
+// where 1<<31 is negative and the loop would never finish.
+func encodedBits(no int) int {
+	nf := 0
+	for nf < 31 && int64(1)<<nf < int64(no) {
+		nf++
+	}
+	return nf
+}
+
 func (p *netParser) parseLSTM(n *Node, depth int) error {
 	na, _ := p.r.i32()
 	switch n.Type {
 	case NTLSTMSoftmax:
 		n.NF = n.No
 	case NTLSTMSoftmaxEncoded:
-		for 1<<n.NF < n.No {
-			n.NF++
-		}
+		n.NF = encodedBits(n.No)
 	}
 	n.NA = int(na)
 	for w := 0; w < 5; w++ {
@@ -391,10 +415,10 @@ func (p *netParser) parseWeights() (*Weights, error) {
 		return nil, err
 	}
 	w.Rows, w.Cols = rows, cols
+	if rows < 1 || cols < 1 {
+		return nil, p.fail("weight matrix %dx%d", rows, cols)
+	}
 	if w.Int {
-		if rows < 1 || cols < 1 {
-			return nil, p.fail("int weight matrix %dx%d", rows, cols)
-		}
 		_, _ = r.u8() // empty_ element
 		raw, _ := r.take(rows * cols)
 		w.I8 = make([]int8, len(raw))

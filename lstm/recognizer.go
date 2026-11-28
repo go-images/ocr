@@ -56,7 +56,31 @@ func New(m *traineddata.Model) (*Recognizer, error) {
 	if first.Shape.Height <= 0 || first.Shape.Height > MaxImageHeight {
 		return nil, fmt.Errorf("%w: input height %d", ErrUnsupported, first.Shape.Height)
 	}
-	return &Recognizer{model: m, net: net}, nil
+	r := &Recognizer{model: m, net: net}
+	// The heaviest line the limits allow must fit the budget, so that a
+	// recogniser that exists can run any image Forward admits.
+	height := int(first.Shape.Height)
+	if err := r.check(height, min(MaxImageWidth, MaxTensorElems/height)); err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+
+// check plans a run on an h x w grey image: every layer's shape must agree
+// with the next, the output must have the model's Net.No classes, and the
+// cost must fit MaxWork and MaxTotalElems.
+func (r *Recognizer) check(h, w int) error {
+	if err := checkShape(h, w, 1); err != nil {
+		return err
+	}
+	out, err := planOf(r.net, extent{h, w, 1}, &cost{})
+	if err != nil {
+		return err
+	}
+	if out.d != r.model.Net.No {
+		return fmt.Errorf("%w: the layers end in %d outputs, the model says %d", ErrShape, out.d, r.model.Net.No)
+	}
+	return nil
 }
 
 // InputHeight is the line height the network expects.
@@ -89,7 +113,8 @@ func (r *Recognizer) Forward(img *image.Gray) (*Output, error) {
 	if h != r.InputHeight() {
 		return nil, fmt.Errorf("%w: height %d, the network wants %d", ErrImage, h, r.InputHeight())
 	}
-	if err := checkShape(h, w, 1); err != nil {
+	// Shapes and cost are worked out before the first allocation.
+	if err := r.check(h, w); err != nil {
 		return nil, err
 	}
 	in := alloc(h, w, 1, false)
@@ -117,6 +142,14 @@ func (r *Recognizer) Forward(img *image.Gray) (*Output, error) {
 // Recognize reads one text line, scaling it to the network height first, and
 // decodes with a greedy CTC pass (no dictionary, no beam search).
 func (r *Recognizer) Recognize(img image.Image) (string, error) {
+	// The scaled width is known from the bounds alone, and is refused before
+	// anything is allocated: a W x 1 line scaled to 36 rows is 36*W bytes.
+	b := img.Bounds()
+	if b.Dy() != r.InputHeight() && b.Dx() > 0 && b.Dy() > 0 {
+		if dw := scaledWidth(b.Dx(), b.Dy(), r.InputHeight()); dw > MaxImageWidth {
+			return "", fmt.Errorf("%w: %dx%d scaled to height %d is %d wide, over %d", ErrImage, b.Dx(), b.Dy(), r.InputHeight(), dw, MaxImageWidth)
+		}
+	}
 	g := ToGray(img)
 	if g.Bounds().Dy() != r.InputHeight() {
 		g = ScaleToHeight(g, r.InputHeight())
@@ -269,19 +302,24 @@ func (r *Recognizer) DecodeSymbols(o *Output) []Symbol {
 	return syms
 }
 
+// scaledWidth is the width of an sw x sh image scaled to the given height,
+// at least 1.
+func scaledWidth(sw, sh, height int) int {
+	return max(1, int(float64(sw)*float64(height)/float64(sh)+0.5))
+}
+
 // ScaleToHeight resizes a grey image to the given height keeping the aspect
 // ratio: area averaging when shrinking, bilinear when enlarging. It is not
-// bit-identical to leptonica's pixScale, which Tesseract uses.
+// bit-identical to leptonica's pixScale, which Tesseract uses. The result is
+// height*width bytes whatever the source: a caller bounds scaledWidth first, as
+// Recognize does.
 func ScaleToHeight(g *image.Gray, height int) *image.Gray {
 	b := g.Bounds()
 	sw, sh := b.Dx(), b.Dy()
 	if sh == height || sh == 0 || sw == 0 {
 		return g
 	}
-	dw := int(float64(sw)*float64(height)/float64(sh) + 0.5)
-	if dw < 1 {
-		dw = 1
-	}
+	dw := scaledWidth(sw, sh, height)
 	out := image.NewGray(image.Rect(0, 0, dw, height))
 	fx, fy := float64(sw)/float64(dw), float64(sh)/float64(height)
 	at := func(x, y int) float64 { return float64(g.Pix[y*g.Stride+x]) }

@@ -51,7 +51,7 @@ func (w *bb) intW(rows, cols uint32, scales ...float64) *bb {
 func inputNode(ni, no int32) *bb {
 	w := &bb{}
 	w.hdr(NTInput, 0, 0, ni, no, 0, "in")
-	return w.i32(1).i32(2).i32(3).i32(4).i32(5)
+	return w.i32(1).i32(2).i32(3).i32(no).i32(5) // depth = no, as a real Input has it
 }
 
 func fcNode(typ NetType, ni, no int32) *bb {

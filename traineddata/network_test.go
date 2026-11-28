@@ -101,7 +101,7 @@ func TestNodeHeader(t *testing.T) {
 		}
 	}
 	n, err := parseN(leaf)
-	if err != nil || n.Shape != (StaticShape{1, 2, 3, 4, 5}) || n.Ni != 0 || n.No != 1 || n.Name != "in" {
+	if err != nil || n.Shape != (StaticShape{1, 2, 3, 1, 5}) || n.Ni != 0 || n.No != 1 || n.Name != "in" {
 		t.Errorf("input: %+v %v", n, err)
 	}
 	// Negative parameters, one at a time.
@@ -327,10 +327,11 @@ func TestWeights(t *testing.T) {
 		_, err := parse((&bb{}).u8(129).u32(d[0]).u32(d[1]).u8(0).u32(0).b)
 		wantErr(t, "int "+name, err, ErrBadNetwork)
 	}
-	// A float matrix may be empty.
-	w, err = parse((&bb{}).floatW(0, 0).b)
-	if err != nil || len(w.F) != 0 {
-		t.Errorf("empty float matrix: %v", err)
+	// So do float ones (review finding 4: a layer with no outputs hides behind
+	// a header that claims some).
+	for name, d := range map[string][2]uint32{"rows 0": {0, 1}, "cols 0": {1, 0}, "both 0": {0, 0}} {
+		_, err := parse((&bb{}).floatW(d[0], d[1]).b)
+		wantErr(t, "float "+name, err, ErrBadNetwork)
 	}
 
 	// Scales: at least one per row, and no more than the bytes that follow.

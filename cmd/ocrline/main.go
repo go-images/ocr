@@ -97,9 +97,13 @@ func recognise(model, imgPath string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// A header that does not decode leaves cfg empty, passes the size check, and
-	// fails image.Decode below with the same error: it needs no check of its own.
-	cfg, _, _ := image.DecodeConfig(bytes.NewReader(raw))
+	// A header that does not decode is refused here: the size check below reads
+	// cfg, and a decoder registered later may fail DecodeConfig yet succeed in
+	// Decode, which would let an unmeasured image through.
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", imgPath, err)
+	}
 	if int64(cfg.Width)*int64(cfg.Height) > maxImagePixels {
 		return "", fmt.Errorf("%s: %dx%d pixels exceed the limit of %d", imgPath, cfg.Width, cfg.Height, maxImagePixels)
 	}

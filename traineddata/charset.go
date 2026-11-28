@@ -116,11 +116,21 @@ type codeKey struct {
 
 // ParseRecoder reads the serialised encoder (a vector of RecodedCharID).
 func ParseRecoder(b []byte, bigEndian bool) (*Recoder, error) {
+	return ParseRecoderMax(b, bigEndian, MaxNumClasses)
+}
+
+// ParseRecoderMax is ParseRecoder refusing (ErrBadRecoder) more than max codes
+// before allocating them: there is one code per unichar, so a caller that has
+// the unicharset passes its size.
+func ParseRecoderMax(b []byte, bigEndian bool, max int) (*Recoder, error) {
 	r := newReader(b, bigEndian)
 	// A short read (or a count that cannot fit) is a zero and sticks in the
 	// reader: the loop below then runs on zeros, and the one check after it
 	// reports what the file ran out of.
 	n, _ := r.vecCount(5) // each element holds at least int8 + uint32 (an empty code)
+	if n > max {
+		return nil, fmt.Errorf("%w: %d codes for at most %d characters", ErrBadRecoder, n, max)
+	}
 	rc := &Recoder{Encoder: make([]Code, n)}
 	maxCode := int32(-1)
 	for i := range rc.Encoder {

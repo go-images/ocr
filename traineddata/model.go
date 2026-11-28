@@ -67,8 +67,13 @@ func Parse(data []byte) (*Model, error) {
 		return nil, err
 	}
 	if m.IsRecoding() {
-		if m.Recoder, err = ParseRecoder(recB, f.BigEndian); err != nil {
+		if m.Recoder, err = ParseRecoderMax(recB, f.BigEndian, m.Unicharset.Size()); err != nil {
 			return nil, err
+		}
+		// Every unichar has exactly one code, and the decoder indexes the
+		// unicharset with what the recoder returns.
+		if len(m.Recoder.Encoder) != m.Unicharset.Size() {
+			return nil, fmt.Errorf("%w: %d codes for %d characters", ErrBadRecoder, len(m.Recoder.Encoder), m.Unicharset.Size())
 		}
 		c, ok := m.Recoder.Encode(UnicharSpace)
 		if !ok || c.Len == 0 || c.V[0] != UnicharSpace {

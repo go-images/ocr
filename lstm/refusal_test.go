@@ -38,8 +38,13 @@ func inNode(h int32) *traineddata.Node {
 	return &traineddata.Node{Type: traineddata.NTInput, Ni: 1, No: 1, Shape: traineddata.StaticShape{Batch: 1, Height: h, Depth: 1}}
 }
 
+// seriesOf is a Series whose outputs are its last child's, as the parser sets them.
 func seriesOf(kids ...*traineddata.Node) *traineddata.Node {
-	return &traineddata.Node{Type: traineddata.NTSeries, Children: kids}
+	n := &traineddata.Node{Type: traineddata.NTSeries, Children: kids}
+	if len(kids) > 0 {
+		n.Ni, n.No = kids[0].Ni, kids[len(kids)-1].No
+	}
+	return n
 }
 
 func modelOf(n *traineddata.Node) *traineddata.Model { return &traineddata.Model{Net: n} }
@@ -54,6 +59,8 @@ var errFail = errors.New("child failed")
 type failL struct{}
 
 func (failL) forward(*tensor, *tRand) (*tensor, error) { return nil, errFail }
+
+func (failL) plan(in extent, _ *cost) (extent, error) { return in, nil }
 
 func TestCheckShape(t *testing.T) {
 	for _, c := range []struct {
@@ -376,16 +383,16 @@ func TestLSTMMixedGates(t *testing.T) {
 func TestForwardRefusals(t *testing.T) {
 	guard(t, "Forward", func() {
 		// A layer that fails fails the forward pass.
-		bad := &traineddata.Node{Type: traineddata.NTConvolve, Ni: 2, No: 2}
-		r, err := New(modelOf(seriesOf(inNode(8), bad)))
-		if err != nil {
-			t.Fatal(err)
-		}
+		r := &Recognizer{model: modelOf(inNode(8)), net: seriesL{identityL{}, failL{}}}
 		o, err := r.Forward(image.NewGray(image.Rect(0, 0, 4, 8)))
 		if o != nil {
 			t.Error("a failed pass produced output")
 		}
-		wantIs(t, "failing layer", err, ErrShape)
+		wantIs(t, "failing layer", err, errFail)
+		// A layer whose depth does not match its input is refused before the pass.
+		bad := &traineddata.Node{Type: traineddata.NTConvolve, Ni: 2, No: 2}
+		_, err = New(modelOf(seriesOf(inNode(8), bad)))
+		wantIs(t, "mismatched layer", err, ErrShape)
 
 		// The output must be a single row.
 		r, _ = New(modelOf(seriesOf(inNode(8))))
