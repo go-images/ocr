@@ -1,0 +1,1 @@
+Optical character recognition in pure Go

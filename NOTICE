@@ -1,0 +1,17 @@
+go-images/ocr
+Copyright 2026 The go-ocr authors. BSD-3-Clause (see LICENSE).
+
+The following files are ported from Tesseract OCR
+(https://github.com/tesseract-ocr/tesseract, commit 4292f6890aa86ef64eba32090358f40f69dd6d28),
+Copyright the Tesseract authors, licensed under the Apache License 2.0
+(see LICENSE-APACHE-2.0). Each carries an Apache-2.0 header:
+
+  traineddata/reader.go, container.go, charset.go, network.go, model.go
+  lstm/funcs.go, tensor.go, layers.go, recognizer.go
+
+Tesseract source files read for the port: src/lstm/ (network, series, parallel,
+convolve, maxpool, reconfig, lstm, fullyconnected, softmax, weightmatrix,
+functions), src/ccutil/ (tessdatamanager, unicharset, unicharcompress) and
+src/ccmain/ / src/lstm/lstmrecognizer.cpp (input scaling, CTC decode).
+
+Model files (.traineddata) are not distributed with this repository.
