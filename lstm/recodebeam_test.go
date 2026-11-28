@@ -265,8 +265,9 @@ func TestContinueContextShortChain(t *testing.T) {
 
 func TestRecognizeBeamRefusesBadImage(t *testing.T) {
 	r := loadRecognizer(t)
-	if _, err := r.RecognizeBeam(image.NewGray(image.Rect(0, 0, 0, 0))); err == nil {
-		t.Error("an empty image was read")
+	_, err := r.RecognizeBeam(image.NewGray(image.Rect(0, 0, 0, 0)))
+	if err == nil || errors.Is(err, ErrBeam) {
+		t.Errorf("an empty image must fail in the forward pass, got %v", err)
 	}
 }
 
