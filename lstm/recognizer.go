@@ -28,14 +28,23 @@ const (
 
 // Recognizer runs one model. It is safe for concurrent use.
 type Recognizer struct {
-	model *traineddata.Model
-	net   layer
+	model  *traineddata.Model
+	net    layer
+	limits Limits
 }
 
-// New prepares a model for recognition, refusing networks with layers the
-// runner does not execute (ErrUnsupported). The network must start with an
-// Input layer of depth 1 (grey) and end in a single-row softmax.
-func New(m *traineddata.Model) (*Recognizer, error) {
+// New prepares a model for recognition with the default budget; see
+// NewWithLimits.
+func New(m *traineddata.Model) (*Recognizer, error) { return NewWithLimits(m, Limits{}) }
+
+// NewWithLimits prepares a model for recognition, refusing networks with
+// layers the runner does not execute (ErrUnsupported). The network must start
+// with an Input layer of depth 1 (grey) and end in a single-row softmax. The
+// run budget is lim (zero fields keep MaxWork and MaxTotalElems).
+func NewWithLimits(m *traineddata.Model, lim Limits) (*Recognizer, error) {
+	if lim.MaxWork < 0 || lim.MaxTotalElems < 0 {
+		return nil, fmt.Errorf("%w: negative limits %+v", ErrUnsupported, lim)
+	}
 	if m == nil || m.Net == nil {
 		return nil, fmt.Errorf("%w: nil model", ErrUnsupported)
 	}
@@ -56,7 +65,7 @@ func New(m *traineddata.Model) (*Recognizer, error) {
 	if first.Shape.Height <= 0 || first.Shape.Height > MaxImageHeight {
 		return nil, fmt.Errorf("%w: input height %d", ErrUnsupported, first.Shape.Height)
 	}
-	r := &Recognizer{model: m, net: net}
+	r := &Recognizer{model: m, net: net, limits: lim}
 	// The heaviest line the limits allow must fit the budget, so that a
 	// recogniser that exists can run any image Forward admits.
 	height := int(first.Shape.Height)
@@ -73,7 +82,7 @@ func (r *Recognizer) check(h, w int) error {
 	if err := checkShape(h, w, 1); err != nil {
 		return err
 	}
-	out, err := planOf(r.net, extent{h, w, 1}, &cost{})
+	out, err := planOf(r.net, extent{h, w, 1}, &cost{maxWork: r.limits.MaxWork, maxElems: r.limits.MaxTotalElems})
 	if err != nil {
 		return err
 	}
@@ -305,7 +314,14 @@ func (r *Recognizer) DecodeSymbols(o *Output) []Symbol {
 // scaledWidth is the width of an sw x sh image scaled to the given height,
 // at least 1.
 func scaledWidth(sw, sh, height int) int {
-	return max(1, int(float64(sw)*float64(height)/float64(sh)+0.5))
+	// Compared as a float64 before the conversion: on a 32-bit int an extreme
+	// width would be out of range. Anything past MaxImageWidth is saturated
+	// there, which every caller refuses anyway.
+	f := float64(sw)*float64(height)/float64(sh) + 0.5
+	if f >= float64(MaxImageWidth+1) {
+		return MaxImageWidth + 1
+	}
+	return max(1, int(f))
 }
 
 // ScaleToHeight resizes a grey image to the given height keeping the aspect

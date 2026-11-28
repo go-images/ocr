@@ -215,11 +215,13 @@ func TestMaxpoolReconfig(t *testing.T) {
 	if err != nil || n.No != 1<<31-2 {
 		t.Errorf("reconfig below the limit: %v", err)
 	}
-	// Maxpool ignores the scales for its width.
-	n, err = parseN(mk(NTMaxpool, math.MaxInt32, math.MaxInt32, math.MaxInt32))
+	// Maxpool ignores the scales for its width, but they are bounded all the same.
+	n, err = parseN(mk(NTMaxpool, MaxScale, MaxScale, math.MaxInt32))
 	if err != nil || n.No != math.MaxInt32 {
 		t.Errorf("maxpool big scales: %v", err)
 	}
+	_, err = parseN(mk(NTMaxpool, math.MaxInt32, math.MaxInt32, math.MaxInt32))
+	wantErr(t, "maxpool scales past the bound", err, ErrOverflow)
 }
 
 func TestFullyConnected(t *testing.T) {

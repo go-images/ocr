@@ -44,8 +44,10 @@ func TestConvolveHalfSizeBound(t *testing.T) {
 		wantErr(t, "convolve half sizes", err, ErrOverflow)
 	}
 	n, err := parseN(conv(3, MaxConvolveHalf, MaxConvolveHalf))
-	if err != nil || n.No != 3*511*511 {
-		t.Errorf("convolve at the bound: no=%d %v", n.No, err)
+	if err != nil {
+		t.Errorf("convolve at the bound: %v", err)
+	} else if n.No != 3*511*511 {
+		t.Errorf("convolve at the bound: no=%d", n.No)
 	}
 	// The widest input depth at the bound still fits the product's check.
 	_, err = parseN(conv(math.MaxInt32, MaxConvolveHalf, MaxConvolveHalf))
@@ -116,5 +118,25 @@ func TestInputOutputsMustBeItsDepth(t *testing.T) {
 	wantOK(t, "input no 7, depth 7", err)
 	if n == nil || n.No != 7 || n.Shape.Depth != 7 {
 		t.Errorf("input node: %+v", n)
+	}
+}
+
+// Round 2: the Maxpool and Reconfig scales are bounded before they are
+// multiplied (ni=5, xs=1920003774, ys=1921532064 used to wrap an int64).
+func TestScaleBound(t *testing.T) {
+	for _, typ := range []NetType{NTMaxpool, NTReconfig} {
+		sc := func(ni, xs, ys int32) []byte {
+			return (&bb{}).hdr(typ, 0, 0, ni, 0, 0, "s").i32(xs).i32(ys).b
+		}
+		for _, c := range [][2]int32{{MaxScale + 1, 1}, {1, MaxScale + 1}, {1920003774, 1921532064}, {math.MaxInt32, math.MaxInt32}} {
+			_, err := parseN(sc(5, c[0], c[1]))
+			wantErr(t, typ.String()+" scale", err, ErrOverflow)
+		}
+		n, err := parseN(sc(5, MaxScale, MaxScale))
+		if err != nil {
+			t.Errorf("%v at the bound: %v", typ, err)
+		} else if typ == NTReconfig && n.No != 5*MaxScale*MaxScale {
+			t.Errorf("reconfig no=%d", n.No)
+		}
 	}
 }

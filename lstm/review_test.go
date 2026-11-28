@@ -4,9 +4,11 @@ package lstm
 
 import (
 	"image"
+	"os"
 	"runtime"
 	"testing"
 
+	"github.com/go-images/ocr/internal/modelcache"
 	"github.com/go-images/ocr/traineddata"
 )
 
@@ -218,5 +220,114 @@ func TestPlanRefusals(t *testing.T) {
 	o, err := planOf(&reversedL{kind: traineddata.NTXYTranspose, child: &maxpoolL{xs: 1, ys: 2, ni: 1}}, extent{6, 4, 1}, &c)
 	if err != nil || o != (extent{6, 2, 1}) {
 		t.Errorf("transpose plan: %+v %v", o, err)
+	}
+}
+
+// Round 2: scaledWidth compares in float64 before it converts, so an extreme
+// width saturates instead of leaving the range of a 32-bit int.
+func TestScaledWidthSaturates(t *testing.T) {
+	for _, c := range [][3]int{{1 << 40, 1, MaxImageHeight}, {1<<62 - 1, 1, 1 << 30}} {
+		if got := scaledWidth(c[0], c[1], c[2]); got != MaxImageWidth+1 {
+			t.Errorf("scaledWidth%v = %d, want %d", c, got, MaxImageWidth+1)
+		}
+	}
+	if got := scaledWidth(MaxImageWidth, 1, 1); got != MaxImageWidth {
+		t.Errorf("at the bound: %d", got)
+	}
+	r, err := New(lineModel(36))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = r.Recognize(image.NewGray(image.Rect(0, 0, 1<<20, 1)))
+	wantIs(t, "extreme width", err, ErrImage)
+}
+
+// Round 2: the budget is configurable; zero keeps the defaults.
+func TestNewWithLimits(t *testing.T) {
+	if _, err := NewWithLimits(lineModel(36), Limits{MaxTotalElems: 1000}); err == nil {
+		t.Error("a 1000-element budget admitted the widest line")
+	} else {
+		wantIs(t, "small elems", err, ErrTooLarge)
+	}
+	_, err := NewWithLimits(lineModel(36), Limits{MaxWork: 1})
+	wantIs(t, "small work", err, ErrTooLarge)
+	_, err = NewWithLimits(lineModel(36), Limits{MaxWork: -1})
+	wantIs(t, "negative", err, ErrUnsupported)
+	if _, err = NewWithLimits(lineModel(36), Limits{}); err != nil {
+		t.Errorf("defaults: %v", err)
+	}
+	// A budget above the default admits what the default refuses.
+	m := modelOf(seriesOf(inNode(1), heavyLSTM()))
+	m.Unicharset = &traineddata.Unicharset{Unichar: []string{" "}, Normed: []string{" "}}
+	m.Recoder = traineddata.PassThroughRecoder(1)
+	_, err = New(m)
+	wantIs(t, "default refuses", err, ErrTooLarge)
+	if _, err = NewWithLimits(m, Limits{MaxWork: 1 << 50}); err != nil {
+		t.Errorf("raised budget: %v", err)
+	}
+}
+
+// The widest admissible line of tessdata_best eng (float weights, the heavier
+// model) must be accepted by New, with its budget share logged.
+func TestBestModelFitsTheBudget(t *testing.T) {
+	p, err := modelcache.BestPath()
+	if err != nil {
+		t.Skipf("model unavailable offline: %v", err)
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Skip(err)
+	}
+	m, err := traineddata.Parse(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := New(m)
+	if err != nil {
+		t.Fatalf("New refuses tessdata_best: %v", err)
+	}
+	var c cost
+	if _, err := planOf(r.net, extent{r.InputHeight(), MaxImageWidth, 1}, &c); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("tessdata_best eng at width %d: %d operations (%.2f%% of %d), %d elements (%.2f%% of %d)",
+		MaxImageWidth, c.work, 100*float64(c.work)/float64(MaxWork), int64(MaxWork),
+		c.elems, 100*float64(c.elems)/float64(MaxTotalElems), int64(MaxTotalElems))
+	if c.work > MaxWork/2 || c.elems > MaxTotalElems/2 {
+		t.Errorf("less than 2x headroom: %+v", c)
+	}
+}
+
+// Boundary tests for the guards the round 2 sweep found held by nothing.
+func TestSweepBoundaries(t *testing.T) {
+	// InputHeight stops at a plumbing layer with no child.
+	if h := (&Recognizer{model: modelOf(seriesOf())}).InputHeight(); h != 0 {
+		t.Errorf("empty series height %d", h)
+	}
+	// The tallest image Forward admits is not refused as an image.
+	rt, err := New(modelOf(seriesOf(inNode(MaxImageHeight))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = rt.Forward(image.NewGray(image.Rect(0, 0, 1, MaxImageHeight)))
+	wantIs(t, "tallest image reaches the layers", err, ErrShape)
+	// An empty histogram has no percentile; a target met exactly stops there.
+	if v := (&histogram{}).ile(0.25); v != 0 {
+		t.Errorf("empty ile = %v", v)
+	}
+	h := &histogram{}
+	h.add(0)
+	h.add(5)
+	if v := h.ile(0.5); v != 1 {
+		t.Errorf("ile(0.5) = %v, want 1", v)
+	}
+	// mul is exact up to its saturation point.
+	if got, want := mul(3, (1<<62)/3), int64(3)*((1<<62)/3); got != want {
+		t.Errorf("mul at the edge = %d, want %d", got, want)
+	}
+	// A tensor of exactly MaxTensorElems is charged, not refused.
+	var c cost
+	if _, err := c.out(1, 1, MaxTensorElems, 0); err != nil {
+		t.Errorf("tensor at the bound: %v", err)
 	}
 }

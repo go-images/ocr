@@ -19,6 +19,11 @@ import (
 // MaxConvolveHalf bounds the half sizes of a Convolve layer (real models use 1).
 const MaxConvolveHalf = 255
 
+// MaxScale bounds the x and y scales of a Maxpool or Reconfig layer (real
+// models use 2 or 3); with both under 256 the product ni*xs*ys is under
+// 2^31 * 2^16 and cannot wrap an int64.
+const MaxScale = 255
+
 // NetType is a layer type (NetworkType in network.h).
 type NetType int
 
@@ -250,6 +255,10 @@ func (p *netParser) parseNode(depth int) (*Node, error) {
 		ys, _ := p.r.i32()
 		if xs <= 0 || ys <= 0 || n.Ni <= 0 {
 			return nil, p.fail("scale %d,%d ni=%d", xs, ys, n.Ni)
+		}
+		// Bounded before they are multiplied, like the Convolve half sizes.
+		if xs > MaxScale || ys > MaxScale {
+			return nil, fmt.Errorf("%w: %v scale %d,%d exceeds %d", ErrOverflow, typ, xs, ys, MaxScale)
 		}
 		n.XScale, n.YScale = int(xs), int(ys)
 		want := int64(n.Ni)

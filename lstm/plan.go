@@ -27,7 +27,29 @@ const (
 type extent struct{ h, w, d int }
 
 // cost is what a plan has used so far.
-type cost struct{ work, elems int64 }
+type cost struct {
+	work, elems int64
+	// maxWork and maxElems are the budget; zero means MaxWork and MaxTotalElems.
+	maxWork, maxElems int64
+}
+
+// Limits is the budget of one run. A zero field means the default (MaxWork,
+// MaxTotalElems); a negative one is refused by NewWithLimits.
+type Limits struct {
+	MaxWork       int64
+	MaxTotalElems int64
+}
+
+func (c *cost) budget() (work, elems int64) {
+	work, elems = c.maxWork, c.maxElems
+	if work == 0 {
+		work = MaxWork
+	}
+	if elems == 0 {
+		elems = MaxTotalElems
+	}
+	return work, elems
+}
 
 // spend adds work and the elements of a tensor produced, refusing the plan
 // that leaves either budget. Each term is under 2^60 (a checked shape times a
@@ -35,8 +57,9 @@ type cost struct{ work, elems int64 }
 func (c *cost) spend(work, elems int64) error {
 	c.work += work
 	c.elems += elems
-	if c.work > MaxWork || c.elems > MaxTotalElems {
-		return fmt.Errorf("%w: cost %d operations and %d elements, budget %d and %d", ErrTooLarge, c.work, c.elems, int64(MaxWork), int64(MaxTotalElems))
+	bw, be := c.budget()
+	if c.work > bw || c.elems > be {
+		return fmt.Errorf("%w: cost %d operations and %d elements, budget %d and %d", ErrTooLarge, c.work, c.elems, bw, be)
 	}
 	return nil
 }

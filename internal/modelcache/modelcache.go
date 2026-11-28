@@ -22,6 +22,10 @@ const (
 	URL = "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/4.1.0/eng.traineddata"
 	// SHA256 is the digest of the file at URL.
 	SHA256 = "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2"
+	// BestURL is the tessdata_best tag 4.1.0 English model (LSTM only, float).
+	BestURL = "https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/4.1.0/eng.traineddata"
+	// BestSHA256 is the digest of the file at BestURL (15400601 bytes).
+	BestSHA256 = "8280aed0782fe27257a68ea10fe7ef324ca0f8d85bd2fd145d1c2b560bcb66ba"
 	// MaxBytes bounds the download.
 	MaxBytes = 64 << 20
 )
@@ -42,16 +46,32 @@ func Dir() (string, error) {
 // Path returns the path of the cached model, downloading it first when
 // missing or when its digest does not match.
 func Path() (string, error) {
+	return cached("eng-tessdata_fast-4.1.0.traineddata", URL, SHA256)
+}
+
+// cached is the file called name in the cache directory, fetched from url
+// when missing or when its digest is not sum.
+func cached(name, url, sum string) (string, error) {
 	dir, err := Dir()
 	if err != nil {
 		return "", err
 	}
-	return pathIn(dir, URL, SHA256, MaxBytes)
+	return pathNamed(dir, name, url, sum, MaxBytes)
 }
 
 // pathIn is Path with the pinned URL, digest and size limit as parameters.
 func pathIn(dir, url, sum string, limit int64) (string, error) {
-	p := filepath.Join(dir, "eng-tessdata_fast-4.1.0.traineddata")
+	return pathNamed(dir, "eng-tessdata_fast-4.1.0.traineddata", url, sum, limit)
+}
+
+// BestPath is Path for the tessdata_best English model (float weights), which
+// the budget tests measure.
+func BestPath() (string, error) {
+	return cached("eng-tessdata_best-4.1.0.traineddata", BestURL, BestSHA256)
+}
+
+func pathNamed(dir, name, url, sum string, limit int64) (string, error) {
+	p := filepath.Join(dir, name)
 	if ok, _ := verify(p, sum, limit); ok {
 		return p, nil
 	}
