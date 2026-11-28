@@ -43,10 +43,7 @@ func (u *Unicharset) Size() int { return len(u.Unichar) }
 // ParseUnicharset reads the text unicharset format: a count line, then one
 // line per id: "<unichar> <hex properties> [metrics] [script ...] [normed]".
 func ParseUnicharset(b []byte) (*Unicharset, error) {
-	lines := strings.Split(string(b), "\n")
-	if len(lines) == 0 {
-		return nil, fmt.Errorf("%w: empty", ErrBadUnicharset)
-	}
+	lines := strings.Split(string(b), "\n") // never empty: Split returns at least one element
 	n, err := strconv.Atoi(strings.TrimSpace(lines[0]))
 	if err != nil || n <= 0 {
 		return nil, fmt.Errorf("%w: bad count line %q", ErrBadUnicharset, truncate(lines[0], 40))
@@ -120,7 +117,7 @@ type codeKey struct {
 // ParseRecoder reads the serialised encoder (a vector of RecodedCharID).
 func ParseRecoder(b []byte, bigEndian bool) (*Recoder, error) {
 	r := newReader(b, bigEndian)
-	n, err := r.vecCount(9) // each element holds at least int8 + uint32
+	n, err := r.vecCount(5) // each element holds at least int8 + uint32 (an empty code)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrBadRecoder, err)
 	}
