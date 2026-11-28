@@ -59,13 +59,9 @@ func main() {
 }
 
 func run(dir string, record bool) error {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	f, err := opentype.Parse(goregular.TTF)
-	if err != nil {
-		return err
-	}
+	// A directory that cannot be made is reported by the first WriteFile.
+	_ = os.MkdirAll(dir, 0o755)
+	f := must(opentype.Parse(goregular.TTF)) // the embedded font parses
 	for i, s := range lines {
 		img, err := render(f, s)
 		if err != nil {
@@ -73,14 +69,12 @@ func run(dir string, record bool) error {
 		}
 		base := filepath.Join(dir, fmt.Sprintf("line%02d", i))
 		var buf bytes.Buffer
-		if err := png.Encode(&buf, img); err != nil {
-			return err
-		}
+		must(0, png.Encode(&buf, img)) // a bytes.Buffer does not fail
 		if err := os.WriteFile(base+".png", buf.Bytes(), 0o644); err != nil {
 			return err
 		}
 		if record {
-			txt, err := exec.Command("tesseract", base+".png", "stdout", "--psm", "7", "-l", "eng").Output()
+			txt, err := tesseract(base + ".png")
 			if err != nil {
 				return fmt.Errorf("tesseract: %w", err)
 			}
@@ -93,13 +87,24 @@ func run(dir string, record bool) error {
 	return nil
 }
 
+// tesseract reads one line image with the tesseract CLI; a variable so that a
+// test needs no tesseract.
+var tesseract = func(png string) ([]byte, error) {
+	return exec.Command("tesseract", png, "stdout", "--psm", "7", "-l", "eng").Output()
+}
+
+// must returns v, or panics with err: for a call that cannot fail.
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
+
 // render finds a font size whose ink box is height-2*pad rows tall.
 func render(f *opentype.Font, s string) (*image.Gray, error) {
 	for size := 12.0; size < 90; size += 0.25 {
-		face, err := opentype.NewFace(f, &opentype.FaceOptions{Size: size, DPI: 72, Hinting: font.HintingNone})
-		if err != nil {
-			return nil, err
-		}
+		face := must(opentype.NewFace(f, &opentype.FaceOptions{Size: size, DPI: 72, Hinting: font.HintingNone}))
 		w := int(font.MeasureString(face, s)>>6) + 40
 		canvas := image.NewGray(image.Rect(0, 0, w, int(size*2)+20))
 		for i := range canvas.Pix {

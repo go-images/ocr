@@ -3,10 +3,12 @@
 package main
 
 import (
+	"errors"
 	"image"
 	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"golang.org/x/image/font/gofont/goregular"
@@ -95,7 +97,62 @@ func TestRunWritesImages(t *testing.T) {
 	}
 	// Recording needs tesseract: an absent one is an error, not silence.
 	t.Setenv("PATH", t.TempDir())
-	if err := run(dir, true); err == nil {
-		t.Error("recording without tesseract succeeded")
+	if err := run(dir, true); err == nil || !strings.Contains(err.Error(), "tesseract") {
+		t.Errorf("recording without tesseract: %v", err)
 	}
+}
+
+func TestRunRefusals(t *testing.T) {
+	oldLines, oldTess := lines, tesseract
+	t.Cleanup(func() { lines, tesseract = oldLines, oldTess })
+
+	// A line that cannot be rendered is named.
+	lines = []string{" "}
+	err := run(t.TempDir(), false)
+	if err == nil || !strings.Contains(err.Error(), `" "`) {
+		t.Errorf("blank line: %v", err)
+	}
+
+	lines = []string{"Hi"}
+	if os.Geteuid() != 0 {
+		ro := filepath.Join(t.TempDir(), "ro")
+		if err := os.Mkdir(ro, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		if err := run(ro, false); err == nil {
+			t.Error("an image was written into a read-only directory")
+		}
+	}
+
+	// With a recorder, the oracle is written next to the image.
+	dir := t.TempDir()
+	tesseract = func(string) ([]byte, error) { return []byte("Hi\n"), nil }
+	if err := run(dir, true); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "line00.txt")); string(b) != "Hi\n" {
+		t.Errorf("oracle %q", b)
+	}
+	// An oracle that cannot be written is an error.
+	dir = t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "line00.txt"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(dir, true); err == nil {
+		t.Error("an unwritable oracle was accepted")
+	}
+}
+
+func TestMust(t *testing.T) {
+	if must(7, nil) != 7 {
+		t.Error("must changed its value")
+	}
+	boom := errors.New("boom")
+	defer func() {
+		if r := recover(); r != boom {
+			t.Errorf("panicked with %v", r)
+		}
+	}()
+	must(0, boom)
+	t.Error("must did not panic")
 }
