@@ -17,8 +17,45 @@ jobs:
         run: test -z "$(gofmt -l .)"
       - run: go vet ./...
       - run: go test -count=1 ./...
+  # 32-bit: int is 32 bits, so a constant that fits a 64-bit int is a compile
+  # error and an unchecked size product can wrap. linux/386 runs on the runner.
+  test-386:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - run: GOARCH=386 go vet ./...
+      - run: GOARCH=386 go test -count=1 ./...
+  # The library is meant to run in a browser: it must build, and vet, for wasm.
+  wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - run: GOOS=js GOARCH=wasm go vet ./...
+      - run: GOOS=js GOARCH=wasm go build ./...
+      - run: GOOS=js GOARCH=wasm go test -c -o /dev/null ./layout/
+  # Short fuzz runs of every target, one step each (go test -fuzz takes one
+  # target of one package at a time).
+  fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
       - name: fuzz the parser
-        run: go test -run XXX -fuzz FuzzParse -fuzztime 30s ./traineddata/
+        run: go test -run XXX -fuzz '^FuzzParse$' -fuzztime 30s ./traineddata/
+      - name: fuzz the line recogniser
+        run: go test -run XXX -fuzz '^FuzzRecognize$' -fuzztime 30s ./lstm/
+      - name: fuzz the page layout
+        run: go test -run XXX -fuzz '^FuzzAnalyze$' -fuzztime 30s ./layout/
+      - name: fuzz the page recogniser
+        run: go test -run XXX -fuzz '^FuzzRecognize$' -fuzztime 30s .
   govulncheck:
     runs-on: ubuntu-latest
     steps:

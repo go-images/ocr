@@ -28,7 +28,8 @@ boxes out (text or hOCR), with no C library and no dictionary.
 
 - Tables, mixed scripts, vertical text, pages with more than two columns read
   as such, and a dictionary (beam search only, no word list).
-- The PDF text layer, so no searchable-PDF output yet.
+- The PDF pipeline: no PDF reader, no text layer and no searchable-PDF output
+  yet, so a scanned PDF cannot be read end to end.
 
 ## Use
 
@@ -41,8 +42,29 @@ for _, w := range page.Words {
 ```
 
 ```
-ocrpage [--model eng.traineddata] [--psm 3|6|7] [--hocr] [--timeout 1m] page.png
+ocrpage [--model eng.traineddata] [--psm 3|6|7] [--hocr] [--timeout 3m] page.png
 ```
+
+## Limits and budgets
+
+| bound | default | where |
+|---|---|---|
+| page size | 64 megapixels (**16 on js/wasm**) | `layout.Limits.MaxPixels` |
+| connected components | 262144 | `layout.Limits.MaxComponents` |
+| lines | 4096 | `layout.Limits.MaxLines` |
+| X-Y cuts | 1024 | `layout.Limits.MaxCuts` |
+| layout working memory | 2.77 bytes per pixel | measured (`TestAnalyzePeakHeapPerPixel`) |
+| run time of `ocrpage` | 3 minutes | `--timeout`, `0` for none |
+
+The layout works in grey, one byte per pixel (page, ink mask, smeared mask);
+the Otsu level is read in place (`images.OtsuThresholdGray`), so no RGBA copy
+is made. On a tilted page, the worst case, the heap peak above the input is
+2.77 bytes per pixel (6.00 before), 177 MiB at 64 megapixels. A page
+with too little ink to measure a skew on is not straightened, and a turn that
+would lose ink is not made.
+
+CI builds and tests `GOARCH=386`, vets and builds `GOOS=js GOARCH=wasm`, fuzzes
+each parser and the page path for 30 seconds, and runs govulncheck.
 
 Without `--model` the pinned `tessdata_fast` English model is downloaded once
 and checked against its SHA-256.

@@ -3,7 +3,7 @@ module github.com/go-images/ocr
 go 1.27.4
 
 require (
-	github.com/go-images/images v0.4.0
+	github.com/go-images/images v0.5.0
 	github.com/go-simd/int8dot v0.1.0
 	github.com/spf13/cobra v1.10.2
 	golang.org/x/image v0.48.0

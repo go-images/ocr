@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -105,7 +106,10 @@ func TestImageRefusals(t *testing.T) {
 	}
 	// More pixels than the limit: refused from the header, by name.
 	_, err := run(put("big.png", pngHeader(1<<14, 1<<14)))
-	if err == nil || !strings.Contains(err.Error(), "exceed") {
+	// On a 32-bit build image/png itself refuses the header first, for a size
+	// that overflows an int ("dimension overflow"): still a refusal, by name.
+	if err == nil || !(strings.Contains(err.Error(), "exceed") ||
+		(strconv.IntSize == 32 && strings.Contains(err.Error(), "dimension overflow"))) {
 		t.Errorf("a 2^28-pixel image: %v", err)
 	}
 	// Exactly the limit passes the header check and fails later, on the data.
