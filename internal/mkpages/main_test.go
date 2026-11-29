@@ -34,10 +34,63 @@ func TestCommittedPagesAreCurrent(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !bytes.Equal(fresh, old) {
+		if bytes.Equal(fresh, old) {
+			continue
+		}
+		// The rasteriser rounds differently with and without fused multiply-add,
+		// so the same page is not the same bytes on every architecture. Text is
+		// exact; a picture may differ by anti-aliasing.
+		if filepath.Ext(n) == ".txt" {
 			t.Errorf("%s differs from the committed copy: run `go run ./internal/mkpages testdata/pages`", filepath.Base(n))
+			continue
+		}
+		step, frac, err := pngDiff(fresh, old)
+		t.Logf("%s: largest grey step %d, %.4f%% of pixels, %v", filepath.Base(n), step, 100*frac, err)
+		if err != nil || step > maxGrey || frac > maxBad {
+			t.Errorf("%s differs from the committed copy (largest step %d, %.3f%% of pixels, %v): run `go run ./internal/mkpages testdata/pages`",
+				filepath.Base(n), step, 100*frac, err)
 		}
 	}
+}
+
+// The allowed anti-aliasing difference between architectures: a grey step of at
+// most maxGrey, on at most maxBad of the pixels.
+const (
+	maxGrey = 4     // measured on amd64 against arm64: 1
+	maxBad  = 0.001 // measured: at most 0.031 %
+)
+
+// pngDiff is the largest grey difference between two PNGs, and the fraction of
+// pixels that differ at all.
+func pngDiff(a, b []byte) (step int, frac float64, err error) {
+	ia, err := png.Decode(bytes.NewReader(a))
+	if err != nil {
+		return 0, 0, err
+	}
+	ib, err := png.Decode(bytes.NewReader(b))
+	if err != nil {
+		return 0, 0, err
+	}
+	if ia.Bounds() != ib.Bounds() {
+		return 0, 0, errors.New("sizes differ")
+	}
+	r := ia.Bounds()
+	n := 0
+	for y := r.Min.Y; y < r.Max.Y; y++ {
+		for x := r.Min.X; x < r.Max.X; x++ {
+			pa, _, _, _ := ia.At(x, y).RGBA()
+			pb, _, _, _ := ib.At(x, y).RGBA()
+			d := int(pa>>8) - int(pb>>8)
+			if d < 0 {
+				d = -d
+			}
+			if d != 0 {
+				n++
+			}
+			step = max(step, d)
+		}
+	}
+	return step, float64(n) / float64(r.Dx()*r.Dy()), nil
 }
 
 func wantErr(t *testing.T, name string, err error, want string) {
