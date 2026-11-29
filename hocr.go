@@ -50,7 +50,7 @@ func WriteHOCR(w io.Writer, p *Page) error {
 			fmt.Fprintf(bw, "     <span class='ocr_line' id='line_1_%d' title=\"%s; baseline 0 %d\">", line[0].Line+1, bbox(lb), line[0].Baseline-lb.Max.Y)
 			for q, wd := range line {
 				fmt.Fprintf(bw, "<span class='ocrx_word' id='word_1_%d_%d' title='%s; x_wconf %d'>%s</span>",
-					line[0].Line+1, q+1, bbox(wd.Box), wd.Conf, html.EscapeString(wd.Text))
+					line[0].Line+1, q+1, bbox(wd.Box), wd.Conf, html.EscapeString(CleanText(wd.Text)))
 				if q < len(line)-1 {
 					bw.WriteByte(' ')
 				}

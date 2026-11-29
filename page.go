@@ -15,6 +15,8 @@ import (
 	"fmt"
 	"image"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/go-images/ocr/layout"
 	"github.com/go-images/ocr/lstm"
@@ -31,7 +33,15 @@ const (
 const (
 	DefaultMaxWords   = 1 << 17
 	DefaultMaxColumns = 1 << 20 // scaled line columns over the whole page
+	// DefaultMaxCropPixels bounds the crop of one line, margins included: 16
+	// megapixels, a line 4096 high and 4096 wide.
+	DefaultMaxCropPixels = 1 << 24
 )
+
+// maxPad is the largest margin put around a line: a quarter of its height, but
+// never more than this. The margin only has to look like paper to the network,
+// which sees the line scaled to its own input height.
+const maxPad = 64
 
 // ErrLimit is returned when a page exceeds a limit (also layout.ErrLimit).
 var ErrLimit = layout.ErrLimit
@@ -45,7 +55,12 @@ type Limits struct {
 	// to the network's input height: the network's cost is proportional to it.
 	MaxColumns int
 	// MaxBeamSteps bounds the time steps of one line (zero: lstm.DefaultMaxBeamSteps).
+	// It is checked from the planned shape of the line, before the network runs.
 	MaxBeamSteps int
+	// MaxCropPixels bounds the crop of one line, margins included (zero:
+	// DefaultMaxCropPixels). A line over it is [ErrLimit], refused before the
+	// crop is allocated.
+	MaxCropPixels int
 }
 
 // Options select the page segmentation mode and the limits.
@@ -88,6 +103,10 @@ func RecognizePage(ctx context.Context, rec *lstm.Recognizer, img image.Image, o
 	return p.Words, nil
 }
 
+// decodeBeam is the decoder, a variable so that a test can fail it: the forward
+// pass has refused the same step cap before, so a real output never fails here.
+var decodeBeam = (*lstm.Recognizer).DecodeBeam
+
 // Recognize reads a page. ctx is checked before every line (a line is the unit
 // of work, at most one network pass), so a deadline stops the page within one
 // line's time and returns the context's error.
@@ -95,10 +114,13 @@ func Recognize(ctx context.Context, rec *lstm.Recognizer, img image.Image, opt O
 	if rec == nil || img == nil {
 		return nil, errors.New("ocr: nil recogniser or image")
 	}
-	if opt.MaxWords < 0 || opt.MaxColumns < 0 || opt.MaxBeamSteps < 0 {
+	if opt.MaxWords < 0 || opt.MaxColumns < 0 || opt.MaxBeamSteps < 0 || opt.MaxCropPixels < 0 {
 		return nil, fmt.Errorf("%w: negative limit", layout.ErrOptions)
 	}
-	maxWords, maxCols := opt.MaxWords, opt.MaxColumns
+	maxWords, maxCols, maxCrop := opt.MaxWords, opt.MaxColumns, int64(opt.MaxCropPixels)
+	if maxCrop == 0 {
+		maxCrop = DefaultMaxCropPixels
+	}
 	if maxWords == 0 {
 		maxWords = DefaultMaxWords
 	}
@@ -108,27 +130,33 @@ func Recognize(ctx context.Context, rec *lstm.Recognizer, img image.Image, opt O
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	lay, err := layout.Analyze(img, layout.Options{PSM: opt.PSM, Limits: opt.Layout})
+	lay, err := layout.AnalyzeContext(ctx, img, layout.Options{PSM: opt.PSM, Limits: opt.Layout})
 	if err != nil {
 		return nil, err
 	}
 	out := &Page{Bounds: lay.Gray.Bounds(), Angle: lay.Angle}
 	height := rec.InputHeight()
-	columns := 0
+	var columns int64
 	for li, line := range lay.Lines {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		crop, pad := cropLine(lay.Gray, line.Box)
-		columns += crop.Bounds().Dx() * height / max(crop.Bounds().Dy(), 1)
-		if columns > maxCols {
-			return nil, fmt.Errorf("%w: lines wider than %d columns in all", ErrLimit, maxCols)
-		}
-		o, err := rec.ForwardLine(crop)
+		// Sizes first, in 64 bits, then the allocation: a line is refused before
+		// its crop exists.
+		pad, cw, ch, err := cropSize(line.Box, maxCrop)
 		if err != nil {
 			return nil, fmt.Errorf("line %d: %w", li, err)
 		}
-		res, err := rec.DecodeBeam(o, opt.MaxBeamSteps)
+		columns += scaledColumns(cw, ch, height)
+		if columns > int64(maxCols) {
+			return nil, fmt.Errorf("%w: lines wider than %d columns in all", ErrLimit, maxCols)
+		}
+		crop := cropLine(lay.Gray, line.Box, pad)
+		o, err := rec.ForwardLineMax(crop, opt.MaxBeamSteps)
+		if err != nil {
+			return nil, fmt.Errorf("line %d: %w", li, err)
+		}
+		res, err := decodeBeam(rec, o, opt.MaxBeamSteps)
 		if err != nil {
 			return nil, fmt.Errorf("line %d: %w", li, err)
 		}
@@ -145,12 +173,29 @@ func Recognize(ctx context.Context, rec *lstm.Recognizer, img image.Image, opt O
 	return out, nil
 }
 
-// cropLine copies the line box onto white, with a margin of a quarter of the
-// line's height (at least 4 pixels) on every side: the network was trained on
-// lines with some paper around them. Whatever a neighbouring line leaves in the
-// margin is not copied.
-func cropLine(g *image.Gray, box image.Rectangle) (*image.Gray, int) {
-	pad := max(4, box.Dy()/4)
+// cropSize is the margin and the size of a line's crop, computed in 64 bits
+// before anything is allocated: a margin of a quarter of the line's height, at
+// least 4 and at most maxPad pixels, on every side. A crop over maxCrop pixels
+// is [ErrLimit].
+func cropSize(box image.Rectangle, maxCrop int64) (pad, w, h int, err error) {
+	pad = min(max(4, box.Dy()/4), maxPad)
+	w64, h64 := int64(box.Dx())+2*int64(pad), int64(box.Dy())+2*int64(pad)
+	if w64*h64 > maxCrop {
+		return 0, 0, 0, fmt.Errorf("%w: a line of %dx%d pixels needs a crop of %d, over %d", ErrLimit, box.Dx(), box.Dy(), w64*h64, maxCrop)
+	}
+	return pad, int(w64), int(h64), nil
+}
+
+// scaledColumns is the width of a w x h crop scaled to the network's input
+// height, in 64 bits: the product overflows 32 bits long before the crop does.
+func scaledColumns(w, h, height int) int64 {
+	return int64(w) * int64(height) / int64(max(h, 1))
+}
+
+// cropLine copies the line box onto white, with the margin pad that [cropSize]
+// chose: the network was trained on lines with some paper around them. Whatever
+// a neighbouring line leaves in the margin is not copied.
+func cropLine(g *image.Gray, box image.Rectangle, pad int) *image.Gray {
 	w, h := box.Dx()+2*pad, box.Dy()+2*pad
 	c := image.NewGray(image.Rect(0, 0, w, h))
 	for i := range c.Pix {
@@ -160,7 +205,7 @@ func cropLine(g *image.Gray, box image.Rectangle) (*image.Gray, int) {
 		src := g.Pix[(box.Min.Y+y)*g.Stride+box.Min.X : (box.Min.Y+y)*g.Stride+box.Max.X]
 		copy(c.Pix[(pad+y)*c.Stride+pad:], src)
 	}
-	return c, pad
+	return c
 }
 
 // splitWords cuts a decoded line at its spaces. A character's extent [X0, X1) is
@@ -170,7 +215,7 @@ func splitWords(line *lstm.Line, cropW int, box image.Rectangle, pad int) []Word
 		return nil
 	}
 	px := func(step int) int {
-		x := box.Min.X - pad + step*cropW/line.Steps
+		x := box.Min.X - pad + int(int64(step)*int64(cropW)/int64(line.Steps))
 		return min(max(x, box.Min.X), box.Max.X)
 	}
 	var words []Word
@@ -198,15 +243,49 @@ func splitWords(line *lstm.Line, cropW int, box image.Rectangle, pad int) []Word
 			flush()
 			continue
 		}
+		text := CleanText(c.Text)
+		if text == "" { // nothing printable: a control, a non-character
+			continue
+		}
 		if !open {
 			x0, worst, open = c.X0, 0, true
 		}
 		x1 = c.X1
 		worst = min(worst, c.Cert)
-		sb.WriteString(c.Text)
+		sb.WriteString(text)
 	}
 	flush()
 	return words
+}
+
+// CleanText removes from s what must not reach a terminal, a log or an XML
+// document from an OCR model's output, whatever the model emitted: invalid
+// UTF-8, the control characters (C0, DEL and C1, so NUL and ESC), the line and
+// paragraph separators, the bidirectional embedding, override and isolate
+// controls, and the Unicode non-characters. Every [Word] text is cleaned.
+func CleanText(s string) string {
+	var sb strings.Builder
+	for i := 0; i < len(s); {
+		r, n := utf8.DecodeRuneInString(s[i:])
+		if !(r == utf8.RuneError && n == 1) && !unprintable(r) {
+			sb.WriteString(s[i : i+n])
+		}
+		i += n
+	}
+	return sb.String()
+}
+
+func unprintable(r rune) bool {
+	switch {
+	case unicode.IsControl(r):
+	case r == 0x2028 || r == 0x2029: // line and paragraph separators
+	case r >= 0x202A && r <= 0x202E: // bidi embeddings and overrides
+	case r >= 0x2066 && r <= 0x2069: // bidi isolates
+	case r >= 0xFDD0 && r <= 0xFDEF, r&0xFFFE == 0xFFFE: // non-characters
+	default:
+		return false
+	}
+	return true
 }
 
 func confidence(cert float32) int {

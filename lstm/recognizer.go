@@ -155,7 +155,7 @@ func (r *Recognizer) Forward(img *image.Gray) (*Output, error) {
 // Recognize reads one text line, scaling it to the network height first, and
 // decodes with a greedy CTC pass (no dictionary, no beam search).
 func (r *Recognizer) Recognize(img image.Image) (string, error) {
-	o, err := r.forwardLine(img)
+	o, err := r.forwardLine(img, 0)
 	if err != nil {
 		return "", err
 	}
@@ -166,7 +166,7 @@ func (r *Recognizer) Recognize(img image.Image) (string, error) {
 // in place of the greedy pass, and returns the characters with their
 // certainties and time-step extents.
 func (r *Recognizer) RecognizeBeam(img image.Image) (*Line, error) {
-	o, err := r.forwardLine(img)
+	o, err := r.forwardLine(img, DefaultMaxBeamSteps)
 	if err != nil {
 		return nil, err
 	}
@@ -174,15 +174,36 @@ func (r *Recognizer) RecognizeBeam(img image.Image) (*Line, error) {
 }
 
 // ForwardLine scales a line to the network height and runs the network.
-func (r *Recognizer) ForwardLine(img image.Image) (*Output, error) { return r.forwardLine(img) }
+func (r *Recognizer) ForwardLine(img image.Image) (*Output, error) { return r.forwardLine(img, 0) }
 
-func (r *Recognizer) forwardLine(img image.Image) (*Output, error) {
+// ForwardLineMax is [Recognizer.ForwardLine] that refuses (ErrBeam) a line whose
+// output would have more than maxSteps time steps (zero means
+// [DefaultMaxBeamSteps]), BEFORE the line is scaled and the network run: the
+// step count is planned from the shape alone, so a line the beam search would
+// refuse afterwards does not first cost a forward pass.
+func (r *Recognizer) ForwardLineMax(img image.Image, maxSteps int) (*Output, error) {
+	if maxSteps <= 0 {
+		maxSteps = DefaultMaxBeamSteps
+	}
+	return r.forwardLine(img, maxSteps)
+}
+
+// forwardLine scales a line and runs the network. A positive maxSteps is the
+// step cap checked before anything is allocated.
+func (r *Recognizer) forwardLine(img image.Image, maxSteps int) (*Output, error) {
 	// The scaled width is known from the bounds alone, and is refused before
 	// anything is allocated: a W x 1 line scaled to 36 rows is 36*W bytes.
 	b := img.Bounds()
+	dw := b.Dx()
 	if b.Dy() != r.InputHeight() && b.Dx() > 0 && b.Dy() > 0 {
-		if dw := scaledWidth(b.Dx(), b.Dy(), r.InputHeight()); dw > MaxImageWidth {
+		if dw = scaledWidth(b.Dx(), b.Dy(), r.InputHeight()); dw > MaxImageWidth {
 			return nil, fmt.Errorf("%w: %dx%d scaled to height %d is %d wide, over %d", ErrImage, b.Dx(), b.Dy(), r.InputHeight(), dw, MaxImageWidth)
+		}
+	}
+	if maxSteps > 0 && dw > 0 && dw <= MaxImageWidth {
+		// A plan that fails is left for Forward to report in its own words.
+		if out, err := planOf(r.net, extent{r.InputHeight(), dw, 1}, &cost{maxWork: r.limits.MaxWork, maxElems: r.limits.MaxTotalElems}); err == nil && out.w > maxSteps {
+			return nil, fmt.Errorf("%w: %d steps exceed %d", ErrBeam, out.w, maxSteps)
 		}
 	}
 	g := ToGray(img)

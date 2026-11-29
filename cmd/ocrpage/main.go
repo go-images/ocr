@@ -105,7 +105,7 @@ func text(p *ocr.Page) string {
 				sb.WriteByte(' ')
 			}
 		}
-		sb.WriteString(w.Text)
+		sb.WriteString(ocr.CleanText(w.Text))
 	}
 	if sb.Len() > 0 {
 		sb.WriteByte('\n')

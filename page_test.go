@@ -296,11 +296,15 @@ func TestHelpers(t *testing.T) {
 		t.Error("confidence")
 	}
 	g := image.NewGray(image.Rect(0, 0, 20, 20))
-	c, pad := cropLine(g, image.Rect(5, 5, 15, 15))
-	if pad != 4 || c.Bounds().Dx() != 18 || c.Bounds().Dy() != 18 || c.Pix[0] != 255 || c.Pix[4*c.Stride+4] != 0 {
-		t.Errorf("cropLine pad %d %v", pad, c.Bounds())
+	pad, cw, ch, err := cropSize(image.Rect(5, 5, 15, 15), 1<<20)
+	if err != nil || pad != 4 || cw != 18 || ch != 18 {
+		t.Errorf("cropSize %d %d %d %v", pad, cw, ch, err)
 	}
-	if _, pad := cropLine(image.NewGray(image.Rect(0, 0, 8, 40)), image.Rect(0, 0, 4, 40)); pad != 10 {
+	c := cropLine(g, image.Rect(5, 5, 15, 15), pad)
+	if c.Bounds().Dx() != 18 || c.Bounds().Dy() != 18 || c.Pix[0] != 255 || c.Pix[4*c.Stride+4] != 0 {
+		t.Errorf("cropLine %v", c.Bounds())
+	}
+	if pad, _, _, _ := cropSize(image.Rect(0, 0, 4, 40), 1<<20); pad != 10 {
 		t.Errorf("pad %d", pad)
 	}
 	ink := image.NewGray(image.Rect(0, 0, 20, 20))
