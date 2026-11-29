@@ -7,6 +7,7 @@ package pagegen
 
 import (
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/draw"
@@ -23,6 +24,13 @@ type Text struct {
 	Lines []string
 }
 
+// The two steps that cannot fail on the embedded font, as variables so that a
+// test can make each one fail.
+var (
+	parseFont = opentype.Parse
+	newFace   = opentype.NewFace
+)
+
 // Box is where one drawn line landed: its text and the ink's bounding box.
 type Box struct {
 	Text string
@@ -35,13 +43,13 @@ func Render(w, h int, size float64, blocks []Text) (*image.Gray, []Box, error) {
 	if w <= 0 || h <= 0 || size < 4 {
 		return nil, nil, errors.New("pagegen: bad size")
 	}
-	f, err := opentype.Parse(goregular.TTF)
+	f, err := parseFont(goregular.TTF)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("pagegen: font: %w", err)
 	}
-	face, err := opentype.NewFace(f, &opentype.FaceOptions{Size: size, DPI: 72, Hinting: font.HintingFull})
+	face, err := newFace(f, &opentype.FaceOptions{Size: size, DPI: 72, Hinting: font.HintingFull})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("pagegen: face: %w", err)
 	}
 	defer face.Close()
 	page := image.NewGray(image.Rect(0, 0, w, h))

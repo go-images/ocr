@@ -14,6 +14,8 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/go-simd/int8dot"
+
 	"github.com/go-images/ocr/traineddata"
 )
 
@@ -275,17 +277,19 @@ func (m *matrix) float() []float32 {
 }
 
 // dotInt computes out[i] = (w[i,:n].u + w[i,n]*127) * scale[i] with an exact
-// int32 accumulation (WeightMatrix::MatrixDotVector, int path).
+// int32 accumulation (WeightMatrix::MatrixDotVector, int path). The sum is
+// go-simd/int8dot.Dot, whose result is the exact integer sum on every
+// architecture (its differential tests hold it bit-identical to the scalar
+// loop it replaces, and TestDotIntExact here does the same on this module's
+// shapes), so the output is unchanged: the bound against the previous path is
+// zero, not an epsilon.
 func (m *matrix) dotInt(u []int8, out []float32) {
 	w := m.w
 	n := w.Cols - 1
 	u = u[:n]
 	for i := 0; i < w.Rows; i++ {
 		row := w.I8[i*w.Cols : (i+1)*w.Cols]
-		var s int32
-		for j, x := range u {
-			s += int32(row[j]) * int32(x)
-		}
+		s := int8dot.Dot(row[:n], u)
 		s += int32(row[n]) * 127
 		out[i] = float32(s) * w.Scales[i]
 	}

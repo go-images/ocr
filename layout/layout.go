@@ -20,7 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	"image/color"
+	"image/draw"
 	"math"
 	"sort"
 
@@ -170,17 +170,9 @@ func singleLine(p *Page, lim Limits) (*Page, error) {
 func toGray(img image.Image) *image.Gray {
 	b := img.Bounds()
 	g := image.NewGray(image.Rect(0, 0, b.Dx(), b.Dy()))
-	if s, ok := img.(*image.Gray); ok {
-		for y := 0; y < b.Dy(); y++ {
-			copy(g.Pix[y*g.Stride:y*g.Stride+b.Dx()], s.Pix[(y+b.Min.Y-s.Rect.Min.Y)*s.Stride+(b.Min.X-s.Rect.Min.X):])
-		}
-		return g
-	}
-	for y := 0; y < b.Dy(); y++ {
-		for x := 0; x < b.Dx(); x++ {
-			g.SetGray(x, y, color.GrayModel.Convert(img.At(b.Min.X+x, b.Min.Y+y)).(color.Gray))
-		}
-	}
+	// draw has a fast path for the common types, converts the others through the
+	// grey model, and honours a non-zero origin.
+	draw.Draw(g, g.Rect, img, b.Min, draw.Src)
 	return g
 }
 
@@ -265,12 +257,22 @@ func (p *Page) straighten(threshold float64) {
 // A blob is a line fragment found by the smear.
 type blob struct{ box image.Rectangle }
 
+// label is the component labeller, a variable so that a test can fail the
+// second pass, which the first one's limit makes unreachable with real input.
+var label = ops.ConnectedComponents
+
+// components labels m, a component count over the limit being [ErrLimit].
+func components(m *image.Gray, lim Limits) ([]ops.Component, error) {
+	comps, err := label(m, ops.ComponentOptions{MaxComponents: lim.MaxComponents})
+	if errors.Is(err, ops.ErrComponentLimit) {
+		return nil, fmt.Errorf("%w: %v", ErrLimit, err)
+	}
+	return comps, err
+}
+
 func (p *Page) findLines(block bool, lim Limits) error {
-	comps, err := ops.ConnectedComponents(p.Ink, ops.ComponentOptions{MaxComponents: lim.MaxComponents})
+	comps, err := components(p.Ink, lim)
 	if err != nil {
-		if errors.Is(err, ops.ErrComponentLimit) {
-			return fmt.Errorf("%w: %v", ErrLimit, err)
-		}
 		return err
 	}
 	// Median height of the components that are not specks.
@@ -293,11 +295,8 @@ func (p *Page) findLines(block bool, lim Limits) error {
 		}
 	}
 	smear := smeared(p.Ink, int(math.Ceil(1.5*float64(med))))
-	blobs, err := ops.ConnectedComponents(smear, ops.ComponentOptions{MaxComponents: lim.MaxComponents})
+	blobs, err := components(smear, lim)
 	if err != nil {
-		if errors.Is(err, ops.ErrComponentLimit) {
-			return fmt.Errorf("%w: %v", ErrLimit, err)
-		}
 		return err
 	}
 	var bs []blob
