@@ -16,6 +16,7 @@ import (
 	"image"
 	"image/color"
 	"strings"
+	"sync"
 
 	"github.com/go-images/ocr/traineddata"
 )
@@ -31,6 +32,9 @@ type Recognizer struct {
 	model  *traineddata.Model
 	net    layer
 	limits Limits
+
+	beamOnce sync.Once
+	beam     *beamTables
 }
 
 // New prepares a model for recognition with the default budget; see
@@ -151,23 +155,41 @@ func (r *Recognizer) Forward(img *image.Gray) (*Output, error) {
 // Recognize reads one text line, scaling it to the network height first, and
 // decodes with a greedy CTC pass (no dictionary, no beam search).
 func (r *Recognizer) Recognize(img image.Image) (string, error) {
+	o, err := r.forwardLine(img)
+	if err != nil {
+		return "", err
+	}
+	return r.Decode(o), nil
+}
+
+// RecognizeBeam is Recognize with the recoding beam search of [Recognizer.DecodeBeam]
+// in place of the greedy pass, and returns the characters with their
+// certainties and time-step extents.
+func (r *Recognizer) RecognizeBeam(img image.Image) (*Line, error) {
+	o, err := r.forwardLine(img)
+	if err != nil {
+		return nil, err
+	}
+	return r.DecodeBeam(o, 0)
+}
+
+// ForwardLine scales a line to the network height and runs the network.
+func (r *Recognizer) ForwardLine(img image.Image) (*Output, error) { return r.forwardLine(img) }
+
+func (r *Recognizer) forwardLine(img image.Image) (*Output, error) {
 	// The scaled width is known from the bounds alone, and is refused before
 	// anything is allocated: a W x 1 line scaled to 36 rows is 36*W bytes.
 	b := img.Bounds()
 	if b.Dy() != r.InputHeight() && b.Dx() > 0 && b.Dy() > 0 {
 		if dw := scaledWidth(b.Dx(), b.Dy(), r.InputHeight()); dw > MaxImageWidth {
-			return "", fmt.Errorf("%w: %dx%d scaled to height %d is %d wide, over %d", ErrImage, b.Dx(), b.Dy(), r.InputHeight(), dw, MaxImageWidth)
+			return nil, fmt.Errorf("%w: %dx%d scaled to height %d is %d wide, over %d", ErrImage, b.Dx(), b.Dy(), r.InputHeight(), dw, MaxImageWidth)
 		}
 	}
 	g := ToGray(img)
 	if g.Bounds().Dy() != r.InputHeight() {
 		g = ScaleToHeight(g, r.InputHeight())
 	}
-	o, err := r.Forward(g)
-	if err != nil {
-		return "", err
-	}
-	return r.Decode(o), nil
+	return r.Forward(g)
 }
 
 // ToGray converts any image to 8-bit grey with a zero-origin rectangle.
