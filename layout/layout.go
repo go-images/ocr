@@ -17,6 +17,7 @@
 package layout
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"image"
@@ -114,8 +115,24 @@ type Page struct {
 	Lines      []Line
 }
 
-// Analyze finds the lines of img.
+// Analyze finds the lines of img. It is [AnalyzeContext] with a context that is
+// never done.
 func Analyze(img image.Image, opt Options) (*Page, error) {
+	return AnalyzeContext(context.Background(), img, opt)
+}
+
+// AnalyzeContext finds the lines of img, giving up with ctx's error between its
+// stages, at every X-Y cut and for every group of lines.
+//
+// Memory: the page is held as grey levels, as its ink mask and as the smeared
+// mask (one byte per pixel each), plus the labelling tables of at most
+// MaxComponents components (see ops.ConnectedComponents); a skewed page is
+// turned in grey, one byte per pixel again. Under [DefaultMaxPixels] that is a
+// few hundred megabytes at most; a caller with less lowers MaxPixels.
+func AnalyzeContext(ctx context.Context, img image.Image, opt Options) (*Page, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	lim, err := opt.Limits.withDefaults()
 	if err != nil {
 		return nil, err
@@ -150,8 +167,11 @@ func Analyze(img image.Image, opt Options) (*Page, error) {
 			thr = 0.3
 		}
 		page.straighten(thr)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 	}
-	if err := page.findLines(opt.PSM == PSMBlock, lim); err != nil {
+	if err := page.findLines(ctx, opt.PSM == PSMBlock, lim); err != nil {
 		return nil, err
 	}
 	return page, nil
@@ -229,7 +249,10 @@ func inkBounds(m *image.Gray, r image.Rectangle) image.Rectangle {
 // whose skew is beyond the search range, is left as it is: the lines are then
 // found on the page as given.
 func (p *Page) straighten(threshold float64) {
-	angle, err := ops.SkewAngle(p.Gray, ops.SkewOptions{})
+	// The skew is measured on a copy reduced to the search's own budget, by an
+	// integer box filter in grey: SkewAngle would otherwise convert the whole page
+	// to RGBA first, four bytes per pixel, to reduce it afterwards.
+	angle, err := ops.SkewAngle(shrinkGray(p.Gray, skewBudget), ops.SkewOptions{MaxPixels: skewBudget})
 	if err != nil {
 		return
 	}
@@ -237,21 +260,46 @@ func (p *Page) straighten(threshold float64) {
 	if math.Abs(angle) < threshold {
 		return
 	}
-	// Rotate fills with zero, so the page is turned inverted (text bright on a
-	// dark ground) and the corners come back as paper.
-	inv := image.NewGray(p.Gray.Rect)
-	for i, v := range p.Gray.Pix {
-		inv.Pix[i] = 255 - v
+	// The ink mask is rebuilt from the turned page, so it is not kept meanwhile;
+	// the turn is made in grey, one byte per pixel in and out, with white corners.
+	p.Ink = nil
+	rot := ops.RotateGray(p.Gray, -angle, 255)
+	p.Gray = rot
+	p.Ink = binarise(rot)
+}
+
+// skewBudget is the pixel count of the page the skew is measured on (the default
+// of ops.SkewOptions).
+const skewBudget = 2_000_000
+
+// shrinkGray reduces g by the smallest integer factor that brings it to at most
+// budget pixels, each output pixel the mean of a factor x factor block. A page
+// already inside the budget, or one too thin to reduce, is returned as it is.
+func shrinkGray(g *image.Gray, budget int) *image.Gray {
+	w, h := g.Rect.Dx(), g.Rect.Dy()
+	f := 1
+	for int64(w/f)*int64(h/f) > int64(budget) {
+		f++
 	}
-	rot := ops.Rotate(inv, -angle, false)
-	g := image.NewGray(p.Gray.Rect)
-	for y := 0; y < g.Rect.Dy(); y++ {
-		for x := 0; x < g.Rect.Dx(); x++ {
-			g.Pix[y*g.Stride+x] = 255 - rot.Pix[y*rot.Stride+4*x]
+	if f == 1 || w/f == 0 || h/f == 0 {
+		return g
+	}
+	ow, oh := w/f, h/f
+	out := image.NewGray(image.Rect(0, 0, ow, oh))
+	for y := 0; y < oh; y++ {
+		o := out.Pix[y*out.Stride : y*out.Stride+ow]
+		for x := range o {
+			sum := 0
+			for dy := 0; dy < f; dy++ {
+				row := g.Pix[(y*f+dy)*g.Stride+x*f : (y*f+dy)*g.Stride+x*f+f]
+				for _, v := range row {
+					sum += int(v)
+				}
+			}
+			o[x] = uint8(sum / (f * f))
 		}
 	}
-	p.Gray = g
-	p.Ink = binarise(g)
+	return out
 }
 
 // A blob is a line fragment found by the smear.
@@ -270,9 +318,12 @@ func components(m *image.Gray, lim Limits) ([]ops.Component, error) {
 	return comps, err
 }
 
-func (p *Page) findLines(block bool, lim Limits) error {
+func (p *Page) findLines(ctx context.Context, block bool, lim Limits) error {
 	comps, err := components(p.Ink, lim)
 	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	// Median height of the components that are not specks.
@@ -299,6 +350,9 @@ func (p *Page) findLines(block bool, lim Limits) error {
 	if err != nil {
 		return err
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	var bs []blob
 	for _, c := range blobs {
 		if c.Bounds.Dy() >= med/2 && c.Bounds.Dx() >= med/2 {
@@ -309,10 +363,13 @@ func (p *Page) findLines(block bool, lim Limits) error {
 	var groups [][]blob
 	if block {
 		groups = [][]blob{bs}
-	} else if groups, err = xyCut(bs, med, &cuts, lim.MaxCuts); err != nil {
+	} else if groups, err = xyCutContext(ctx, bs, med, &cuts, lim.MaxCuts); err != nil {
 		return err
 	}
 	for i, g := range groups {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		for _, box := range mergeRows(g) {
 			if len(p.Lines) >= lim.MaxLines {
 				return fmt.Errorf("%w: more than %d lines", ErrLimit, lim.MaxLines)
@@ -341,36 +398,51 @@ func isText(c ops.Component, med int) bool {
 	return true
 }
 
-// erase clears one component from the mask. It starts from an ink pixel of the
-// component's top row, which no other component can own inside its box when the
-// component is a frame or a rule, and floods in 8-connectivity; the cost is the
-// component's area.
+// erase clears one component from the mask. It floods in 8-connectivity from
+// the component's own seed pixel ([ops.Component.Seed]): a pixel of its bounding
+// box need not belong to it (a letter can sit inside the box of a diagonal rule),
+// so a corner or a top-row pixel could start the fill in another component. A
+// seed that is not ink (a mask that is not the one that was labelled) erases
+// nothing.
+//
+// The fill works on runs: a run of ink is cleared as soon as it is found and
+// pushed once, so the stack holds at most one entry per run, never one per
+// pixel, and the cost is the component's area.
 func erase(m *image.Gray, c ops.Component) {
-	y := c.Bounds.Min.Y
-	for x := c.Bounds.Min.X; x < c.Bounds.Max.X; x++ {
-		if m.Pix[y*m.Stride+x] != 0 {
-			flood(m, x, y)
-			return
-		}
-	}
-}
-
-func flood(m *image.Gray, x0, y0 int) {
 	w, h := m.Rect.Dx(), m.Rect.Dy()
-	stack := []int{y0*w + x0}
-	m.Pix[y0*m.Stride+x0] = 0
+	x0, y0 := c.Seed.X-m.Rect.Min.X, c.Seed.Y-m.Rect.Min.Y
+	if x0 < 0 || y0 < 0 || x0 >= w || y0 >= h || m.Pix[y0*m.Stride+x0] == 0 {
+		return
+	}
+	type run struct{ l, r, y int }
+	// clearRun zeroes the run of ink through x on row y and returns its extent.
+	clearRun := func(x, y int) run {
+		row := m.Pix[y*m.Stride : y*m.Stride+w]
+		l, r := x, x
+		for l > 0 && row[l-1] != 0 {
+			l--
+		}
+		for r+1 < w && row[r+1] != 0 {
+			r++
+		}
+		clear(row[l : r+1])
+		return run{l, r, y}
+	}
+	stack := []run{clearRun(x0, y0)}
 	for len(stack) > 0 {
-		i := stack[len(stack)-1]
+		s := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
-		x, y := i%w, i/w
-		for dy := -1; dy <= 1; dy++ {
-			for dx := -1; dx <= 1; dx++ {
-				nx, ny := x+dx, y+dy
-				if nx < 0 || ny < 0 || nx >= w || ny >= h || m.Pix[ny*m.Stride+nx] == 0 {
-					continue
+		for _, y := range [2]int{s.y - 1, s.y + 1} {
+			if y < 0 || y >= h {
+				continue
+			}
+			row := m.Pix[y*m.Stride : y*m.Stride+w]
+			for x := max(s.l-1, 0); x <= min(s.r+1, w-1); x++ {
+				if row[x] != 0 {
+					n := clearRun(x, y)
+					stack = append(stack, n)
+					x = n.r
 				}
-				m.Pix[ny*m.Stride+nx] = 0
-				stack = append(stack, ny*w+nx)
 			}
 		}
 	}
@@ -406,92 +478,157 @@ func smeared(m *image.Gray, gap int) *image.Gray {
 // else at the first horizontal gap of at least 2 text heights, and recurses.
 // The groups come back in reading order.
 func xyCut(bs []blob, med int, cuts *int, maxCuts int) ([][]blob, error) {
+	return xyCutContext(context.Background(), bs, med, cuts, maxCuts)
+}
+
+// cutter holds what the recursion shares: the blobs, the scratch the stable
+// partition needs, and the mark of which side of the cut a blob went to.
+type cutter struct {
+	ctx     context.Context
+	bs      []blob
+	med     int
+	cuts    *int
+	maxCuts int
+	side    []uint8
+	scratch []int32
+	out     [][]blob
+}
+
+// xyCutContext is xyCut, giving up when ctx is done. The blobs are ordered once
+// by x and once by y; a cut slices the ordering along its axis and partitions the
+// other one stably, so a cut costs O(n) and the whole cut tree O(cuts x n), where
+// sorting afresh at every cut made it O(cuts x n log n).
+func xyCutContext(ctx context.Context, bs []blob, med int, cuts *int, maxCuts int) ([][]blob, error) {
 	if len(bs) == 0 {
 		return nil, nil
 	}
-	// The bound is checked when a cut is about to be made, not on entry: a leaf
-	// makes none.
-	cut := func() error {
-		if *cuts >= maxCuts {
-			return fmt.Errorf("%w: more than %d cuts", ErrLimit, maxCuts)
-		}
-		*cuts++
-		return nil
+	byX := make([]int32, len(bs))
+	for i := range byX {
+		byX[i] = int32(i)
 	}
-	if a, b, ok := cutAt(bs, med, true); ok {
-		if err := cut(); err != nil {
-			return nil, err
-		}
-		left, err := xyCut(a, med, cuts, maxCuts)
-		if err != nil {
-			return nil, err
-		}
-		right, err := xyCut(b, med, cuts, maxCuts)
-		if err != nil {
-			return nil, err
-		}
-		return append(left, right...), nil
+	byY := append([]int32(nil), byX...)
+	sort.SliceStable(byX, func(i, j int) bool { return bs[byX[i]].box.Min.X < bs[byX[j]].box.Min.X })
+	sort.SliceStable(byY, func(i, j int) bool { return bs[byY[i]].box.Min.Y < bs[byY[j]].box.Min.Y })
+	c := &cutter{ctx: ctx, bs: bs, med: med, cuts: cuts, maxCuts: maxCuts,
+		side: make([]uint8, len(bs)), scratch: make([]int32, len(bs))}
+	if err := c.cut(byX, byY); err != nil {
+		return nil, err
 	}
-	if a, b, ok := cutAt(bs, med, false); ok {
-		if err := cut(); err != nil {
-			return nil, err
-		}
-		top, err := xyCut(a, med, cuts, maxCuts)
-		if err != nil {
-			return nil, err
-		}
-		bottom, err := xyCut(b, med, cuts, maxCuts)
-		if err != nil {
-			return nil, err
-		}
-		return append(top, bottom...), nil
-	}
-	return [][]blob{bs}, nil
+	return c.out, nil
 }
 
-// cutAt splits the blobs at a gap of their projection on the x axis
-// (vertical true) or the y axis.
-func cutAt(bs []blob, med int, vertical bool) (lo, hi []blob, ok bool) {
-	span := func(b blob) (int, int) {
-		if vertical {
-			return b.box.Min.X, b.box.Max.X
-		}
-		return b.box.Min.Y, b.box.Max.Y
+// cut orders the region whose blobs are byX (by Min.X) and byY (by Min.Y).
+func (c *cutter) cut(byX, byY []int32) error {
+	if err := c.ctx.Err(); err != nil {
+		return err
 	}
-	sorted := append([]blob(nil), bs...)
-	sort.Slice(sorted, func(i, j int) bool {
-		a, _ := span(sorted[i])
-		b, _ := span(sorted[j])
-		return a < b
-	})
+	// The bound is checked when a cut is about to be made, not on entry: a leaf
+	// makes none.
+	count := func() error {
+		if *c.cuts >= c.maxCuts {
+			return fmt.Errorf("%w: more than %d cuts", ErrLimit, c.maxCuts)
+		}
+		*c.cuts++
+		return nil
+	}
+	if at, ok := c.cutAt(byX, byY, true); ok {
+		if err := count(); err != nil {
+			return err
+		}
+		loX, hiX, loY, hiY := c.split(byX, byY, at)
+		if err := c.cut(loX, loY); err != nil {
+			return err
+		}
+		return c.cut(hiX, hiY)
+	}
+	if at, ok := c.cutAt(byX, byY, false); ok {
+		if err := count(); err != nil {
+			return err
+		}
+		loY, hiY, loX, hiX := c.split(byY, byX, at)
+		if err := c.cut(loX, loY); err != nil {
+			return err
+		}
+		return c.cut(hiX, hiY)
+	}
+	g := make([]blob, len(byX))
+	for i, id := range byX {
+		g[i] = c.bs[id]
+	}
+	c.out = append(c.out, g)
+	return nil
+}
+
+// split cuts the ordering main before at, and partitions the other ordering,
+// keeping its order, into the blobs of each side. The halves of other are slices
+// of other itself, so they are disjoint and the recursion may rearrange each.
+func (c *cutter) split(main, other []int32, at int) (mLo, mHi, oLo, oHi []int32) {
+	for i, id := range main {
+		if i < at {
+			c.side[id] = 0
+		} else {
+			c.side[id] = 1
+		}
+	}
+	n, hi := 0, 0
+	for _, id := range other {
+		if c.side[id] == 0 {
+			other[n] = id
+			n++
+		} else {
+			c.scratch[hi] = id
+			hi++
+		}
+	}
+	copy(other[n:], c.scratch[:hi])
+	return main[:at], main[at:], other[:n], other[n:]
+}
+
+// cutAt finds the widest gap of the projection of the region on the x axis
+// (vertical true) or the y axis, and returns the index in the ordering of the
+// first blob after it. main is the ordering along the axis, other the one along
+// the other axis.
+func (c *cutter) cutAt(byX, byY []int32, vertical bool) (at int, ok bool) {
+	main := byY
+	if vertical {
+		main = byX
+	}
+	span := func(id int32) (int, int) {
+		b := c.bs[id].box
+		if vertical {
+			return b.Min.X, b.Max.X
+		}
+		return b.Min.Y, b.Max.Y
+	}
 	if vertical {
 		// A gutter needs lines to separate: a region of one or two text rows is
 		// a line with wide spaces.
-		top, bottom := sorted[0].box.Min.Y, sorted[0].box.Max.Y
-		for _, b := range sorted {
-			top, bottom = min(top, b.box.Min.Y), max(bottom, b.box.Max.Y)
+		top, bottom := c.bs[byY[0]].box.Min.Y, c.bs[byY[0]].box.Max.Y
+		for _, id := range byY {
+			b := c.bs[id].box
+			top, bottom = min(top, b.Min.Y), max(bottom, b.Max.Y)
 		}
-		if bottom-top < 4*med {
-			return nil, nil, false
+		if bottom-top < 4*c.med {
+			return 0, false
 		}
 	}
-	need := 2 * med
+	need := 2 * c.med
 	if vertical {
-		need = 3 * med
+		need = 3 * c.med
 	}
-	best, bestGap, edge := -1, 0, 0
-	_, edge = span(sorted[0])
-	for i := 1; i < len(sorted); i++ {
-		a, b := span(sorted[i])
+	best, bestGap := -1, 0
+	_, edge := span(main[0])
+	for i := 1; i < len(main); i++ {
+		a, b := span(main[i])
 		if gap := a - edge; gap >= need && gap > bestGap {
 			best, bestGap = i, gap
 		}
 		edge = max(edge, b)
 	}
 	if best < 0 {
-		return nil, nil, false
+		return 0, false
 	}
-	return sorted[:best], sorted[best:], true
+	return best, true
 }
 
 // mergeRows joins the blobs of one group that share a text row and returns
