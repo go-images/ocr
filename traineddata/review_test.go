@@ -101,9 +101,10 @@ func TestEncodedBits(t *testing.T) {
 			t.Errorf("encodedBits(%d) = %d; want %d", no, got, want)
 		}
 	}
-	// Never past 31, whatever the argument (a 64-bit int can hold more).
-	if got := encodedBits(math.MaxInt64); got != 31 {
-		t.Errorf("encodedBits(MaxInt64) = %d; want 31", got)
+	// Never past 31, whatever the argument (a 64-bit int can hold more; MaxInt is
+	// the largest int of the platform, so this compiles on 32-bit ones too).
+	if got := encodedBits(math.MaxInt); got != 31 {
+		t.Errorf("encodedBits(MaxInt) = %d; want 31", got)
 	}
 }
 

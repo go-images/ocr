@@ -575,7 +575,13 @@ func TestAnalyzePeakHeapPerPixel(t *testing.T) {
 	perPx := float64(hi) / float64(n*n)
 	t.Logf("tilted %dx%d: peak heap %.1f MiB = %.2f bytes/pixel, angle %.2f, %d lines",
 		n, n, float64(hi)/(1<<20), perPx, p.Angle, len(p.Lines))
-	if perPx > 12 {
-		t.Errorf("%.1f bytes per pixel of working memory, want at most 12", perPx)
+	// Measured 5.11 at 2048 (fixed costs weigh) and 2.77 at 8192; it was 6.00
+	// at both while the Otsu level copied the page to RGBA.
+	bound := 6.0
+	if n >= 8192 {
+		bound = 3.5
+	}
+	if perPx > bound {
+		t.Errorf("%.2f bytes per pixel of working memory, want at most %.1f", perPx, bound)
 	}
 }

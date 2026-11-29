@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-images/ocr"
 	"github.com/go-images/ocr/internal/modelcache"
@@ -39,6 +40,42 @@ func run(t *testing.T, args ...string) (string, error) {
 	cmd.SetErr(&errb)
 	err := cmd.Execute()
 	return out.String(), err
+}
+
+// A page that cannot be read is an error and prints nothing.
+func TestUnreadablePageIsAnErrorWithNoOutput(t *testing.T) {
+	m := model(t)
+	junk := filepath.Join(t.TempDir(), "junk.png")
+	if err := os.WriteFile(junk, []byte("not an image"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := run(t, "--model", m, junk)
+	if err == nil {
+		t.Fatal("no error for a file that is not an image")
+	}
+	if out != "" {
+		t.Errorf("output on error: %q", out)
+	}
+}
+
+func TestDefaultTimeout(t *testing.T) {
+	f := RootCmd().Flags().Lookup("timeout")
+	if f == nil || f.DefValue != DefaultTimeout.String() || DefaultTimeout < time.Minute || DefaultTimeout > 10*time.Minute {
+		t.Fatalf("--timeout default = %+v, want %v", f, DefaultTimeout)
+	}
+	// With the default, the context handed to the run has a deadline about
+	// DefaultTimeout away; with 0 it has none.
+	ctx, cancel := withTimeout(context.Background(), DefaultTimeout)
+	defer cancel()
+	dl, ok := ctx.Deadline()
+	if !ok || time.Until(dl) < DefaultTimeout-10*time.Second || time.Until(dl) > DefaultTimeout {
+		t.Errorf("deadline = %v, %v", dl, ok)
+	}
+	ctx0, cancel0 := withTimeout(context.Background(), 0)
+	defer cancel0()
+	if _, ok := ctx0.Deadline(); ok {
+		t.Error("--timeout 0 must mean no deadline")
+	}
 }
 
 func TestText(t *testing.T) {

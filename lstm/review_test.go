@@ -4,6 +4,7 @@ package lstm
 
 import (
 	"image"
+	"math"
 	"os"
 	"runtime"
 	"testing"
@@ -226,7 +227,9 @@ func TestPlanRefusals(t *testing.T) {
 // Round 2: scaledWidth compares in float64 before it converts, so an extreme
 // width saturates instead of leaving the range of a 32-bit int.
 func TestScaledWidthSaturates(t *testing.T) {
-	for _, c := range [][3]int{{1 << 40, 1, MaxImageHeight}, {1<<62 - 1, 1, 1 << 30}} {
+	// 1<<40 and 1<<62-1 do not fit a 32-bit int: clamp them to the platform's.
+	big := func(v int64) int { return int(min(v, math.MaxInt)) }
+	for _, c := range [][3]int{{big(1 << 40), 1, MaxImageHeight}, {big(1<<62 - 1), 1, 1 << 30}} {
 		if got := scaledWidth(c[0], c[1], c[2]); got != MaxImageWidth+1 {
 			t.Errorf("scaledWidth%v = %d, want %d", c, got, MaxImageWidth+1)
 		}

@@ -4,7 +4,10 @@
 // pure Go: it finds the lines (columns, skew), reads each and prints the text, or
 // hOCR with --hocr.
 //
-//	ocrpage [--model eng.traineddata] [--psm 3|6|7] [--hocr] [--timeout 1m] page.png
+//	ocrpage [--model eng.traineddata] [--psm 3|6|7] [--hocr] [--timeout 3m] page.png
+//
+// --timeout (default 3m, 0 for none) is a deadline on the whole run: layout and
+// recognition give up with its error.
 //
 // Without --model the English tessdata_fast model is downloaded once, checked
 // against a pinned SHA-256 and cached under the user cache directory.
@@ -28,13 +31,14 @@ import (
 
 	"github.com/go-images/ocr"
 	"github.com/go-images/ocr/internal/modelcache"
+	"github.com/go-images/ocr/layout"
 	"github.com/go-images/ocr/lstm"
 	"github.com/go-images/ocr/traineddata"
 )
 
 const (
 	maxImageBytes  = 64 << 20
-	maxImagePixels = 1 << 26 // the page limit of package layout; checked before decoding
+	maxImagePixels = layout.DefaultMaxPixels // the page limit of package layout; checked before decoding
 )
 
 var osExit = os.Exit
@@ -68,11 +72,8 @@ func RootCmd() *cobra.Command {
 			if ctx == nil {
 				ctx = context.Background()
 			}
-			if timeout > 0 {
-				var cancel context.CancelFunc
-				ctx, cancel = context.WithTimeout(ctx, timeout)
-				defer cancel()
-			}
+			ctx, cancel := withTimeout(ctx, timeout)
+			defer cancel()
 			p, err := recognise(ctx, model, args[0], psm)
 			if err != nil {
 				return err
@@ -87,8 +88,22 @@ func RootCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&model, "model", "m", "", "path of a .traineddata file (default: English tessdata_fast, downloaded and cached)")
 	cmd.Flags().IntVar(&psm, "psm", ocr.PSMAuto, "page segmentation mode: 3 (columns), 6 (one block), 7 (one line)")
 	cmd.Flags().BoolVar(&hocr, "hocr", false, "write hOCR instead of plain text")
-	cmd.Flags().DurationVar(&timeout, "timeout", 0, "stop after this long (0: no limit)")
+	cmd.Flags().DurationVar(&timeout, "timeout", DefaultTimeout, "stop after this long (0: no limit)")
 	return cmd
+}
+
+// DefaultTimeout bounds a run when --timeout is not given: well above the few
+// seconds a real page takes, and above the worst case the default layout limits
+// allow (about 70 s on a page built to be slow), so that no input keeps the
+// program busy for much longer.
+const DefaultTimeout = 3 * time.Minute
+
+// withTimeout is ctx with a deadline d from now; zero means none.
+func withTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if d > 0 {
+		return context.WithTimeout(ctx, d)
+	}
+	return ctx, func() {}
 }
 
 // text is the words of the page, a line per line, a blank line between blocks.

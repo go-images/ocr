@@ -38,9 +38,10 @@ const (
 	PSMLine = 7
 )
 
-// Defaults of [Limits].
+// Defaults of [Limits]. DefaultMaxPixels is in its own build-tagged files: 64
+// megapixels, but 16 on js/wasm, where a module's linear memory is far smaller
+// than a process's.
 const (
-	DefaultMaxPixels     = 1 << 26 // 64 megapixels
 	DefaultMaxComponents = 1 << 18
 	DefaultMaxLines      = 1 << 12
 	DefaultMaxCuts       = 1 << 10
@@ -107,7 +108,8 @@ type Page struct {
 	Ink *image.Gray
 	// Angle is the skew that was measured, in degrees (positive: the text ran up
 	// to the right); the page was turned back by it unless it was under the
-	// threshold.
+	// threshold, or turning it would have lost ink. It is 0 for a page with too
+	// little ink to measure a skew on (a few hundred pixels, a line's height).
 	Angle float64
 	// TextHeight is the median component height, the unit of every distance
 	// below.
@@ -127,8 +129,9 @@ func Analyze(img image.Image, opt Options) (*Page, error) {
 // Memory: the page is held as grey levels, as its ink mask and as the smeared
 // mask (one byte per pixel each), plus the labelling tables of at most
 // MaxComponents components (see ops.ConnectedComponents); a skewed page is
-// turned in grey, one byte per pixel again. Under [DefaultMaxPixels] that is a
-// few hundred megabytes at most; a caller with less lowers MaxPixels.
+// turned in grey, one byte per pixel again. The Otsu level is read from the grey
+// page in place. Measured on a tilted page at the 64 megapixel cap: 2.77 bytes
+// per pixel, 177 MiB; a caller with less lowers MaxPixels.
 func AnalyzeContext(ctx context.Context, img image.Image, opt Options) (*Page, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -198,7 +201,7 @@ func toGray(img image.Image) *image.Gray {
 
 // binarise marks the pixels at or under the Otsu threshold.
 func binarise(g *image.Gray) *image.Gray {
-	t := ops.OtsuThreshold(g)
+	t := ops.OtsuThresholdGray(g) // read in place: no RGBA copy
 	m := image.NewGray(g.Rect)
 	for i, v := range g.Pix {
 		if v <= t {
@@ -249,6 +252,9 @@ func inkBounds(m *image.Gray, r image.Rectangle) image.Rectangle {
 // whose skew is beyond the search range, is left as it is: the lines are then
 // found on the page as given.
 func (p *Page) straighten(threshold float64) {
+	if !p.skewEvidence() {
+		return
+	}
 	// The skew is measured on a copy reduced to the search's own budget, by an
 	// integer box filter in grey: SkewAngle would otherwise convert the whole page
 	// to RGBA first, four bytes per pixel, to reduce it afterwards.
@@ -260,12 +266,55 @@ func (p *Page) straighten(threshold float64) {
 	if math.Abs(angle) < threshold {
 		return
 	}
+	p.turnKeepingInk(angle)
+}
+
+// Evidence of a skew: the search returns an extreme angle for a page it has
+// nothing to measure on (one pixel wide, a few specks), so below these it is not
+// run. A text line is at least minSkewHeight high and carries far more than
+// minSkewInk ink pixels.
+const (
+	minSkewInk    = 256
+	minSkewHeight = 8
+	minSkewWidth  = 16
+)
+
+// skewEvidence reports whether the ink is enough to measure a skew on.
+func (p *Page) skewEvidence() bool {
+	n := inkPixels(p.Ink)
+	if n < minSkewInk {
+		return false
+	}
+	box := inkBounds(p.Ink, p.Ink.Bounds())
+	return box.Dx() >= minSkewWidth && box.Dy() >= minSkewHeight
+}
+
+// inkPixels counts the marked pixels of m.
+func inkPixels(m *image.Gray) int {
+	n := 0
+	for _, v := range m.Pix {
+		if v != 0 {
+			n++
+		}
+	}
+	return n
+}
+
+// turnKeepingInk turns the page back by angle, unless that loses more than a
+// tenth of the ink (it leaves the canvas, as a rotation about the centre does
+// for ink in a corner): the page is then kept as it is.
+func (p *Page) turnKeepingInk(angle float64) {
+	before := inkPixels(p.Ink)
 	// The ink mask is rebuilt from the turned page, so it is not kept meanwhile;
 	// the turn is made in grey, one byte per pixel in and out, with white corners.
 	p.Ink = nil
 	rot := ops.RotateGray(p.Gray, -angle, 255)
-	p.Gray = rot
-	p.Ink = binarise(rot)
+	ink := binarise(rot)
+	if inkPixels(ink)*10 < before*9 {
+		p.Ink = binarise(p.Gray)
+		return
+	}
+	p.Gray, p.Ink = rot, ink
 }
 
 // skewBudget is the pixel count of the page the skew is measured on (the default
